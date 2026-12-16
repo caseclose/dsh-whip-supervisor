@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.2 — 2026-12-16
+
+- New icon: a blue gradient speech bubble with three white text lines and an orange lightning bolt — the supervisor zapping the main model into speaking.
+
 ## 0.1.1 — 2026-12-16
 
 - Docs only: Chinese-first README with an English switch (`README.en.md`), npm/CI/license/DSH badges, mermaid flow diagram, and comparison/configuration tables.
