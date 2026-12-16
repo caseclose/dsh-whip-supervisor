@@ -29,7 +29,13 @@ Because `source.kind !== "user"` and `form` is `"notice"`, the UI renders it as 
 
 ## Install
 
-Via the plugin manager (DSH host tool or the Plugins panel → Add plugin):
+Via the plugin manager (DSH host tool or the Plugins panel → Add plugin) — from npm once published:
+
+```text
+plugin_manager({ action: "install_bundle", target: "dsh-whip-supervisor", enabled: true })
+```
+
+or directly from GitHub:
 
 ```text
 plugin_manager({ action: "install_bundle", target: "github:caseclose/dsh-whip-supervisor", enabled: true })
