@@ -6,10 +6,12 @@ const I18N = {
     navInstall: '安装',
     navBuilder: '配置生成',
     navSafety: '安全阀',
+    navStar: '点个 Star',
     eyebrow: 'Host-only DeepSeek Harness 插件 · v0.1.3',
     heroTitle: '主模型只顾闷头干活？<br /><span class="accent">让监工模型抽它开口说话</span>',
     heroSub: '当主模型连续多步只思考、调工具，却不写任何用户可见文字时，独立监督模型会结合现场工具名现写一句中文催促，通过 <code>agent.steer()</code> 作为 <code>notice</code> 注入上下文——零侵入、零依赖、永不阻塞主流程。',
     ctaInstall: '立即安装插件',
+    ctaStar: '给项目点个 Star',
     ctaBuilder: '可视化生成配置',
     simKicker: 'Interactive Demo',
     simTitle: '现场看监工怎么抽醒主模型',
@@ -77,6 +79,9 @@ const I18N = {
     sf6T: '零侵入关闭与零依赖',
     sf6D: '<code>enabled: false</code> 时不注册任何事件监听；整个核心仅一个 ESM 文件，无需构建步骤。',
     footerCopy: 'MIT License © caseclose',
+    starBannerTitle: '替你抽醒了闷头干活的主模型？',
+    starBannerSub: '欢迎去 GitHub 点个 Star，支持后续适配与更多 DeepSeek Harness 效率插件。',
+    starBannerBtn: '在 GitHub 点个 Star',
     replyLabel: '主模型回复',
     thinking: '深度求索中…',
   },
@@ -87,10 +92,12 @@ const I18N = {
     navInstall: 'Install',
     navBuilder: 'Config Builder',
     navSafety: 'Safety',
+    navStar: 'Star',
     eyebrow: 'Host-only DeepSeek Harness Plugin · v0.1.3',
     heroTitle: 'Main model working in silence?<br /><span class="accent">Let a supervisor whip it awake</span>',
     heroSub: 'When the main model keeps thinking and calling tools with zero user-visible text, an independent supervisor model writes a context-aware Chinese nudge and injects it via <code>agent.steer()</code> as a <code>notice</code> — zero dependencies, never blocking.',
     ctaInstall: 'Install Plugin',
+    ctaStar: 'Star on GitHub',
     ctaBuilder: 'Open Config Builder',
     simKicker: 'Interactive Demo',
     simTitle: 'Watch the supervisor nudge in action',
@@ -158,6 +165,9 @@ const I18N = {
     sf6T: 'Zero-cost disable & 0 deps',
     sf6D: '<code>enabled: false</code> registers zero listeners. No build step, no external packages.',
     footerCopy: 'MIT License © caseclose',
+    starBannerTitle: 'Did it whip your silent model into talking?',
+    starBannerSub: 'Drop a Star on GitHub to support future updates and more DeepSeek Harness plugins.',
+    starBannerBtn: 'Star on GitHub',
     replyLabel: 'Main model',
     thinking: 'Thinking…',
   },
@@ -477,7 +487,26 @@ document.querySelectorAll('.preset-btn').forEach((btn) => {
   });
 });
 
+async function loadStarCount() {
+  try {
+    const res = await fetch('https://api.github.com/repos/caseclose/dsh-whip-supervisor', {
+      headers: { Accept: 'application/vnd.github+json' },
+    });
+    if (!res.ok) return;
+    const data = await res.json();
+    if (typeof data.stargazers_count === 'number' && data.stargazers_count > 0) {
+      document.querySelectorAll('[data-star-count]').forEach((el) => {
+        el.textContent = String(data.stargazers_count);
+        el.hidden = false;
+      });
+    }
+  } catch {
+    /* optional enhancement */
+  }
+}
+
 updateThemeButton();
 renderYaml();
 applyLang();
 startScene('step', false);
+loadStarCount();
