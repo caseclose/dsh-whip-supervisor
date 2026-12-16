@@ -1,0 +1,15 @@
+# dsh-whip-supervisor bundle patch
+- insert:
+    - id: dsh-whip-supervisor
+      name: dsh-whip-supervisor
+      config:
+        enabled: true
+        # Pick any LLM provider/model registered in your DSH profile.
+        # Example: provider: deepseek-account / model: deepseek-flash
+        provider: deepseek-account
+        model: deepseek-flash
+        reasoningEffort: off
+        maxWhacksPerTurn: 3
+        cooldownMs: 30000
+        silentStepsBeforeWhip: 2
+        timeoutMs: 15000

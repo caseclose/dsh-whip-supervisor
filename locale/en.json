@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Supervisor whip",
+    "description": "When the main model only thinks and calls tools without writing anything to the user, a separate configured supervisor model writes a one-line Chinese nudge and injects it as a notice via agent.steer(). Triggers after two silent tool-only steps and again when a turn is about to close with no visible text; capped at 3 whips per turn with a 30s cooldown, falls back to static text on supervisor failure, and ignores subagent/side sessions."
+  }
+}

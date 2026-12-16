@@ -1,0 +1,51 @@
+{
+  "name": "dsh-whip-supervisor",
+  "version": "0.1.0",
+  "description": "A DeepSeek Harness host-only plugin: a separate supervisor model nudges the main model into writing user-visible text when it would only think and call tools.",
+  "license": "MIT",
+  "author": "caseclose",
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "cordis",
+    "plugin",
+    "supervisor",
+    "nudge"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/caseclose/dsh-whip-supervisor.git"
+  },
+  "homepage": "https://github.com/caseclose/dsh-whip-supervisor#readme",
+  "bugs": {
+    "url": "https://github.com/caseclose/dsh-whip-supervisor/issues"
+  },
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test test/index.test.mjs"
+  },
+  "engines": {
+    "node": ">=20",
+    "dsh": "^0.3.0-rc.2"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}
