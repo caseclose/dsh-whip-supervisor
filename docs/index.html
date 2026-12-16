@@ -1,0 +1,317 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>dsh-whip-supervisor — DeepSeek Harness 监工鞭策插件</title>
+  <meta name="description" content="Host-only DeepSeek Harness plugin: a separate supervisor model nudges the main model into writing user-visible text when it only thinks and calls tools." />
+  <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+  <meta property="og:title" content="dsh-whip-supervisor" />
+  <meta property="og:description" content="主模型只顾闷头调工具不说话？让另一个独立模型通过 notice 把它抽醒开口汇报。" />
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://caseclose.github.io/dsh-whip-supervisor/" />
+  <link rel="stylesheet" href="./style.css" />
+  <script>
+    (function () {
+      var saved = localStorage.getItem('dsh-whip-theme');
+      var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+      document.documentElement.setAttribute('data-theme', theme);
+    })();
+  </script>
+</head>
+<body>
+  <header class="nav">
+    <div class="container nav-inner">
+      <a class="brand" href="#top">
+        <img src="./icon.svg" alt="dsh-whip-supervisor" />
+        <span>dsh-whip-supervisor</span>
+      </a>
+      <nav class="nav-links" aria-label="Main navigation">
+        <a href="#simulator" data-i18n="navSim">实战演示</a>
+        <a href="#workflow" data-i18n="navFlow">工作原理</a>
+        <a href="#install" data-i18n="navInstall">安装</a>
+        <a href="#builder" data-i18n="navBuilder">配置生成</a>
+        <a href="#safety" data-i18n="navSafety">安全阀</a>
+      </nav>
+      <div class="nav-actions">
+        <button class="icon-btn" id="langToggle" type="button" title="Switch language">EN</button>
+        <button class="icon-btn" id="themeToggle" type="button" title="Toggle theme">☀</button>
+        <a class="icon-btn" href="https://github.com/caseclose/dsh-whip-supervisor" target="_blank" rel="noreferrer">GitHub ↗</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="hero">
+      <div class="container">
+        <div class="hero-icon-wrap">
+          <img src="./icon.svg" alt="dsh-whip-supervisor icon" />
+        </div>
+        <div>
+          <span class="hero-eyebrow"><span class="dot"></span><span data-i18n="eyebrow">Host-only DeepSeek Harness 插件 · v0.1.3</span></span>
+        </div>
+        <h1 data-i18n-html="heroTitle">主模型只顾闷头干活？<br /><span class="accent">让监工模型抽它开口说话</span></h1>
+        <p class="hero-sub" data-i18n-html="heroSub">
+          当主模型连续多步只思考、调工具，却不写任何用户可见文字时，独立监督模型会结合现场工具名现写一句中文催促，通过 <code>agent.steer()</code> 作为 <code>notice</code> 注入上下文——零侵入、零依赖、永不阻塞主流程。
+        </p>
+        <div class="hero-cta">
+          <a class="btn btn-primary" href="#install" data-i18n="ctaInstall">立即安装插件</a>
+          <a class="btn btn-secondary" href="#builder" data-i18n="ctaBuilder">可视化生成配置</a>
+          <a class="btn btn-secondary" href="https://www.npmjs.com/package/dsh-whip-supervisor" target="_blank" rel="noreferrer">npm · v0.1.3 ↗</a>
+        </div>
+        <div class="meta-pills">
+          <span class="meta-pill">DSH ^0.3.0-rc.2</span>
+          <span class="meta-pill">Node &gt;=20</span>
+          <span class="meta-pill">0 dependencies</span>
+          <span class="meta-pill">10/10 unit tests</span>
+          <span class="meta-pill">MIT License</span>
+        </div>
+      </div>
+    </section>
+
+    <section id="simulator">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker" data-i18n="simKicker">Interactive Demo</div>
+          <h2 data-i18n="simTitle">现场看监工怎么抽醒主模型</h2>
+          <p data-i18n-html="simSub">切换真实触发场景或关掉插件做对照，实时观察 <code>silentStreak</code>、冷却时间与 <code>notice</code> 注入。</p>
+        </div>
+
+        <div class="sim-card">
+          <div class="sim-toolbar">
+            <div class="sim-tabs" role="tablist">
+              <button class="sim-tab active" data-scene="step" type="button" data-i18n="tabStep">① 步级触发（连续 2 步沉默）</button>
+              <button class="sim-tab" data-scene="turn" type="button" data-i18n="tabTurn">② 收尾拦截（turn-stopping）</button>
+              <button class="sim-tab" data-scene="fallback" type="button" data-i18n="tabFallback">③ 监督异常静态兜底</button>
+              <button class="sim-tab" data-scene="off" type="button" data-i18n="tabOff">对照组：无插件</button>
+            </div>
+            <div class="sim-controls">
+              <button class="sim-btn" id="simNext" type="button" data-i18n="btnNext">下一步 →</button>
+              <button class="sim-btn" id="simReplay" type="button" data-i18n="btnReplay">↻ 重播</button>
+            </div>
+          </div>
+
+          <div class="sim-grid">
+            <div class="sim-chat" id="simChat"></div>
+            <aside class="sim-inspector">
+              <div class="inspector-title" data-i18n="inspectorTitle">插件运行时状态</div>
+              <div class="metric-grid">
+                <div class="metric">
+                  <div class="metric-k">silentStreak</div>
+                  <div class="metric-v" id="mStreak">0 / 2</div>
+                </div>
+                <div class="metric">
+                  <div class="metric-k">whacks</div>
+                  <div class="metric-v" id="mWhacks">0 / 3</div>
+                </div>
+                <div class="metric">
+                  <div class="metric-k">agent.status</div>
+                  <div class="metric-v blue" id="mStatus">running</div>
+                </div>
+                <div class="metric">
+                  <div class="metric-k">inflight</div>
+                  <div class="metric-v" id="mInflight">idle</div>
+                </div>
+              </div>
+              <div class="inspector-title" data-i18n="logTitle">事件与日志追踪</div>
+              <div class="sim-log" id="simLog"></div>
+            </aside>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="workflow">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker" data-i18n="flowKicker">How It Works</div>
+          <h2 data-i18n="flowTitle">紧凑四步流水线，不绕弯子</h2>
+          <p data-i18n="flowSub">点击任意阶段查看底层实现细节、清洗规则与真实注入载荷。</p>
+        </div>
+
+        <div class="pipeline-shell">
+          <div class="pipeline-grid" id="pipeGrid">
+            <div class="pipe-card active" data-step="0" tabindex="0">
+              <div class="pipe-top"><span class="pipe-num">01</span><span class="pipe-title" data-i18n="p1Title">监听与过滤</span></div>
+              <div class="pipe-desc" data-i18n-html="p1Desc">订阅 <code>session/event</code> 与 <code>agent/turn-stopping</code>，仅追踪运行中的主会话。</div>
+              <div class="pipe-pill" data-i18n="p1Pill">跳过 subagent / side / depth &gt; 0</div>
+            </div>
+            <div class="pipe-card" data-step="1" tabindex="0">
+              <div class="pipe-top"><span class="pipe-num">02</span><span class="pipe-title" data-i18n="p2Title">双触发判定</span></div>
+              <div class="pipe-desc" data-i18n-html="p2Desc"><strong>步级</strong>：连续 ≥2 步无正文且过冷却；<strong>收尾</strong>：结束前最后一条无正文再拦一步。</div>
+              <div class="pipe-pill" data-i18n="p2Pill">出现可见 text 立即清零计数</div>
+            </div>
+            <div class="pipe-card amber" data-step="2" tabindex="0">
+              <div class="pipe-top"><span class="pipe-num">03</span><span class="pipe-title" data-i18n="p3Title">独立监督与清洗</span></div>
+              <div class="pipe-desc" data-i18n-html="p3Desc">调 <code>ctx.llm.stream()</code> 结合最近工具名现写催促；去引号前缀加粗，压单行 ≤140 字。</div>
+              <div class="pipe-pill amber" data-i18n="p3Pill">超时 / 异常 → 静态文案兜底</div>
+            </div>
+            <div class="pipe-card" data-step="3" tabindex="0">
+              <div class="pipe-top"><span class="pipe-num">04</span><span class="pipe-title" data-i18n="p4Title">安全注入开口</span></div>
+              <div class="pipe-desc" data-i18n-html="p4Desc">通过 <code>agent.steer()</code> 写入 <code>form: "notice"</code>，UI 渲染为上下文提醒行而非用户气泡。</div>
+              <div class="pipe-pill green" data-i18n="p4Pill">主模型下一步开口汇报</div>
+            </div>
+          </div>
+          <div class="pipe-detail" id="pipeDetail"></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="install">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker" data-i18n="installKicker">Quick Install</div>
+          <h2 data-i18n="installTitle">一行命令装进 DeepSeek Harness</h2>
+          <p data-i18n="installSub">支持 npm、GitHub 或本地检出；开启 HMR 时安装完即刻热生效，无需重启应用。</p>
+        </div>
+
+        <div class="install-card">
+          <div class="install-tabs">
+            <button class="install-tab active" data-install="npm" type="button">npm (Recommended)</button>
+            <button class="install-tab" data-install="github" type="button">GitHub</button>
+            <button class="install-tab" data-install="local" type="button" data-i18n="tabLocal">本地路径</button>
+          </div>
+          <div class="install-body">
+            <div class="code-line">
+              <pre id="installCmd">plugin_manager({ action: "install_bundle", target: "dsh-whip-supervisor", enabled: true })</pre>
+              <button class="copy-btn" id="copyInstall" type="button" data-i18n="btnCopy">复制</button>
+            </div>
+            <div class="install-note">
+              <span data-i18n-html="installReq1"><strong>环境要求</strong>：DSH <code>^0.3.0-rc.2</code> · Node.js <code>&gt;=20</code></span>
+              <span data-i18n-html="installReq2"><strong>默认路由</strong>：<code>deepseek-account / deepseek-flash</code>（<code>reasoningEffort: off</code>）</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="builder">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker" data-i18n="builderKicker">YAML Generator</div>
+          <h2 data-i18n="builderTitle">可视化配置生成器</h2>
+          <p data-i18n-html="builderSub">挑选预设或自由调整参数，一键复制粘贴到 profile 的 <code>cordis.patch.yml</code>。</p>
+        </div>
+
+        <div class="builder-grid">
+          <div class="builder-panel">
+            <div class="preset-bar">
+              <button class="preset-btn active" data-preset="default" type="button" data-i18n="presetDefault">标准默认</button>
+              <button class="preset-btn" data-preset="gentle" type="button" data-i18n="presetGentle">温和提醒</button>
+              <button class="preset-btn" data-preset="turnOnly" type="button" data-i18n="presetTurnOnly">仅收尾兜底</button>
+              <button class="preset-btn" data-preset="gateway" type="button" data-i18n="presetGateway">自定义网关</button>
+            </div>
+
+            <div class="form-grid">
+              <div class="field">
+                <label for="cfgProvider">provider</label>
+                <input id="cfgProvider" type="text" value="deepseek-account" />
+              </div>
+              <div class="field">
+                <label for="cfgModel">model</label>
+                <input id="cfgModel" type="text" value="deepseek-flash" />
+              </div>
+              <div class="field">
+                <label for="cfgEffort">reasoningEffort</label>
+                <input id="cfgEffort" type="text" value="off" placeholder="off / low / (empty)" />
+              </div>
+              <div class="field">
+                <label for="cfgMaxChars">maxNudgeChars <span class="val" id="vMaxChars">140</span></label>
+                <input id="cfgMaxChars" type="range" min="40" max="240" step="10" value="140" />
+              </div>
+              <div class="field">
+                <label for="cfgSilent">silentStepsBeforeWhip <span class="val" id="vSilent">2</span></label>
+                <input id="cfgSilent" type="range" min="1" max="6" step="1" value="2" />
+              </div>
+              <div class="field">
+                <label for="cfgMaxWhacks">maxWhacksPerTurn <span class="val" id="vMaxWhacks">3</span></label>
+                <input id="cfgMaxWhacks" type="range" min="0" max="6" step="1" value="3" />
+              </div>
+              <div class="field">
+                <label for="cfgCooldown">cooldownMs <span class="val" id="vCooldown">30000</span></label>
+                <input id="cfgCooldown" type="range" min="0" max="120000" step="5000" value="30000" />
+              </div>
+              <div class="field">
+                <label for="cfgTimeout">timeoutMs <span class="val" id="vTimeout">15000</span></label>
+                <input id="cfgTimeout" type="range" min="5000" max="30000" step="1000" value="15000" />
+              </div>
+              <div class="field full">
+                <label class="toggle-row">
+                  <span data-i18n="lblStepToggle">启用步级催促（whipOnToolOnlyStep）</span>
+                  <input id="cfgStepWhip" type="checkbox" checked />
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <div class="yaml-box">
+            <div class="yaml-head">
+              <span>cordis.patch.yml</span>
+              <button class="copy-btn" id="copyYaml" type="button" data-i18n="btnCopyYaml">复制 YAML</button>
+            </div>
+            <pre class="yaml-pre" id="yamlOut"></pre>
+            <div class="yaml-foot" data-i18n="yamlWarn">提示：按相同 id 覆盖配置时，会整体替换 config 对象，请保留完整字段。</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="safety">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker" data-i18n="safetyKicker">Safety Valves</div>
+          <h2 data-i18n="safetyTitle">六道安全阀，绝不抽疯、绝不阻塞</h2>
+          <p data-i18n="safetySub">单文件纯 ESM，零外部依赖，配套 10 项 Node 原生单元测试与 GitHub Actions 持续验证。</p>
+        </div>
+
+        <div class="safety-grid">
+          <article class="safety-card">
+            <div class="safety-icon">3×</div>
+            <h3 data-i18n="sf1T">频次与并发硬上限</h3>
+            <p data-i18n-html="sf1D">单轮最多 <code>maxWhacksPerTurn</code> 次、步级受 <code>cooldownMs</code> 限制，单会话同时最多 1 个在飞请求。</p>
+          </article>
+          <article class="safety-card">
+            <div class="safety-icon">⊘</div>
+            <h3 data-i18n="sf2T">自动隔离派生会话</h3>
+            <p data-i18n-html="sf2D">跳过 <code>subagent</code>、<code>side</code> 及 <code>delegationDepth &gt; 0</code> 会话，只服务面向用户的主对话。</p>
+          </article>
+          <article class="safety-card">
+            <div class="safety-icon">⏱</div>
+            <h3 data-i18n="sf3T">独立超时与即时取消</h3>
+            <p data-i18n-html="sf3D">结合 <code>timeoutMs</code>、回合 <code>AbortSignal</code> 与插件 <code>dispose</code>，中止即撤回，绝不向陈旧回合注入。</p>
+          </article>
+          <article class="safety-card">
+            <div class="safety-icon">↩</div>
+            <h3 data-i18n="sf4T">故障静默回退兜底</h3>
+            <p data-i18n-html="sf4D">监督模型返回 error、抛出异常或输出为空时永不抛错，自动回退内置静态中文文案。</p>
+          </article>
+          <article class="safety-card">
+            <div class="safety-icon">✓</div>
+            <h3 data-i18n="sf5T">仅作用于运行态主代理</h3>
+            <p data-i18n-html="sf5D">注入前双重校验 <code>agent.status === "running"</code>，避免在空闲或已停止状态下误触发。</p>
+          </article>
+          <article class="safety-card">
+            <div class="safety-icon">0</div>
+            <h3 data-i18n="sf6T">零侵入关闭与零依赖</h3>
+            <p data-i18n-html="sf6D"><code>enabled: false</code> 时不注册任何事件监听；整个核心仅一个 ESM 文件，无需构建步骤。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <div><strong>dsh-whip-supervisor</strong> · <span data-i18n="footerCopy">MIT License © caseclose</span></div>
+      <div class="footer-links">
+        <a href="https://github.com/caseclose/dsh-whip-supervisor" target="_blank" rel="noreferrer">GitHub</a>
+        <a href="https://www.npmjs.com/package/dsh-whip-supervisor" target="_blank" rel="noreferrer">npm</a>
+        <a href="https://github.com/caseclose/dsh-whip-supervisor/blob/main/CHANGELOG.md" target="_blank" rel="noreferrer">Changelog</a>
+        <a href="https://github.com/caseclose/dsh-whip-supervisor/issues" target="_blank" rel="noreferrer">Issues</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="./app.js"></script>
+</body>
+</html>
