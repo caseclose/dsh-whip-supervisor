@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.1 — 2026-12-16
+
+- Docs only: Chinese-first README with an English switch (`README.en.md`), npm/CI/license/DSH badges, mermaid flow diagram, and comparison/configuration tables.
+
 ## 0.1.0 — 2026-12-16
 
 Initial public release.
