@@ -283,6 +283,8 @@ dsh-whip-supervisor/
 - 问题反馈与建议欢迎提交 [GitHub Issue](https://github.com/caseclose/dsh-whip-supervisor/issues)
 - 本项目基于 [MIT](./LICENSE) 协议开源 © caseclose
 
+> This project authorizes [DSH Plugin](https://dsh-plugin.org/) to list this repository and display its plugin information.
+
 <p align="center">
   <br />
   <sub>如果它替你抽醒了闷头干活的主模型，欢迎点个 ⭐ Star 支持一下。</sub>

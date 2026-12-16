@@ -283,6 +283,8 @@ dsh-whip-supervisor/
 - Feedback & bug reports: [GitHub Issues](https://github.com/caseclose/dsh-whip-supervisor/issues)
 - Licensed under [MIT](./LICENSE) © caseclose
 
+> This project authorizes [DSH Plugin](https://dsh-plugin.org/) to list this repository and display its plugin information.
+
 <p align="center">
   <br />
   <sub>If it whipped your silent model into talking, consider giving it a ⭐ Star.</sub>
