@@ -11,7 +11,7 @@ const I18N = {
     heroTitle: '主模型只顾闷头干活？<br /><span class="accent">让监工模型抽它开口说话</span>',
     heroSub: '当主模型连续多步只思考、调工具，却不写任何用户可见文字时，独立监督模型会结合现场工具名现写一句中文催促，通过 <code>agent.steer()</code> 作为 <code>notice</code> 注入上下文——零侵入、零依赖、永不阻塞主流程。',
     ctaInstall: '立即安装插件',
-    ctaStar: '给项目点个 Star',
+    ctaStar: 'GitHub 点个 Star',
     ctaBuilder: '可视化生成配置',
     simKicker: 'Interactive Demo',
     simTitle: '现场看监工怎么抽醒主模型',

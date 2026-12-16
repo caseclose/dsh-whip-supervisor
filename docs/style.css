@@ -144,16 +144,18 @@ code {
   justify-content: center;
   gap: 6px;
   height: 32px;
-  padding: 0 10px;
-  border-radius: 8px;
+  padding: 0 11px;
+  border-radius: 9px;
   border: 1px solid var(--border);
   background: var(--surface);
   color: var(--text-secondary);
   font-size: 12.5px;
   font-weight: 600;
   font-family: inherit;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
-  transition: border-color 0.15s, color 0.15s, background 0.15s;
+  transition: border-color 0.15s, color 0.15s, background 0.15s, box-shadow 0.15s;
 }
 .icon-btn:hover {
   border-color: var(--border-strong);
@@ -239,6 +241,7 @@ code {
 .btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 8px;
   height: 42px;
   padding: 0 20px;
@@ -246,6 +249,8 @@ code {
   font-size: 14px;
   font-weight: 650;
   font-family: inherit;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
   border: 1px solid transparent;
   transition: transform 0.14s, box-shadow 0.14s, background 0.14s, border-color 0.14s;
@@ -265,36 +270,60 @@ code {
 }
 .btn-secondary:hover { background: var(--surface-elevated); }
 .btn-star {
-  background: var(--amber-soft);
-  color: var(--amber-text);
-  border-color: var(--amber-border);
-  box-shadow: 0 6px 20px rgba(245, 158, 11, 0.14);
+  background: linear-gradient(180deg, #fffdf4 0%, #fef3c7 100%);
+  color: #92400e;
+  border-color: rgba(245, 158, 11, 0.48);
+  box-shadow: 0 4px 14px rgba(245, 158, 11, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.85);
 }
 .btn-star:hover {
-  background: rgba(245, 158, 11, 0.20);
-  border-color: var(--amber-solid);
+  background: linear-gradient(180deg, #fffbeb 0%, #fde68a 100%);
+  border-color: #f59e0b;
+  box-shadow: 0 8px 22px rgba(245, 158, 11, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+[data-theme="dark"] .btn-star {
+  background: linear-gradient(180deg, rgba(245, 158, 11, 0.18) 0%, rgba(217, 119, 6, 0.12) 100%);
+  color: #fde68a;
+  border-color: rgba(251, 191, 36, 0.42);
+  box-shadow: 0 6px 20px rgba(245, 158, 11, 0.14), inset 0 1px 0 rgba(254, 243, 199, 0.12);
+}
+[data-theme="dark"] .btn-star:hover {
+  background: linear-gradient(180deg, rgba(245, 158, 11, 0.26) 0%, rgba(217, 119, 6, 0.18) 100%);
+  border-color: rgba(251, 191, 36, 0.72);
   box-shadow: 0 10px 26px rgba(245, 158, 11, 0.22);
 }
 .star-svg {
   width: 15px;
   height: 15px;
-  fill: var(--amber-solid);
+  fill: #f59e0b;
   flex-shrink: 0;
+  filter: drop-shadow(0 1px 2px rgba(245, 158, 11, 0.35));
   transition: transform 0.18s ease;
 }
+[data-theme="dark"] .star-svg { fill: #fbbf24; }
 .btn-star:hover .star-svg,
 .star-nav-btn:hover .star-svg {
   transform: scale(1.16) rotate(-8deg);
 }
 .star-nav-btn {
-  background: var(--amber-soft);
-  border-color: var(--amber-border);
-  color: var(--amber-text);
+  background: linear-gradient(180deg, #fffdf4 0%, #fef3c7 100%);
+  border-color: rgba(245, 158, 11, 0.45);
+  color: #92400e;
+  box-shadow: 0 1px 4px rgba(245, 158, 11, 0.12);
 }
 .star-nav-btn:hover {
-  background: rgba(245, 158, 11, 0.20);
-  border-color: var(--amber-solid);
-  color: var(--amber-text);
+  background: linear-gradient(180deg, #fffbeb 0%, #fde68a 100%);
+  border-color: #f59e0b;
+  color: #78350f;
+}
+[data-theme="dark"] .star-nav-btn {
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(251, 191, 36, 0.38);
+  color: #fde68a;
+}
+[data-theme="dark"] .star-nav-btn:hover {
+  background: rgba(245, 158, 11, 0.24);
+  border-color: rgba(251, 191, 36, 0.68);
+  color: #fef3c7;
 }
 .star-count {
   font-family: var(--font-mono);
