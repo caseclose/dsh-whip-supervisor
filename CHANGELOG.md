@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.3 — 2026-12-16
+
+- Icon polish: four-stop blue gradient bubble with gloss highlight and inner shading, four-stop golden lightning bolt with white keyline and inner glint, plus two four-point sparkles.
+
 ## 0.1.2 — 2026-12-16
 
 - New icon: a blue gradient speech bubble with three white text lines and an orange lightning bolt — the supervisor zapping the main model into speaking.
