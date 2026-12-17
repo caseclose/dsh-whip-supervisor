@@ -9,7 +9,8 @@
         provider: deepseek-account
         model: deepseek-flash
         reasoningEffort: off
-        maxWhacksPerTurn: 3
+        maxWhacksPerTurn: 12
+        maxConsecutiveWhacks: 3
         cooldownMs: 30000
         silentStepsBeforeWhip: 2
         timeoutMs: 15000

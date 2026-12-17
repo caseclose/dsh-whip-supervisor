@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.0 — 2026-12-17
+
+### Fixes & Reliability
+- **Per-turn cancellation & cross-turn race guard**: every turn now owns its own `AbortController`, aborted immediately on `turn/end`, superseded `turn/start`, or `agent/disposed`. `runWhip()` re-verifies session state identity, turn number, epoch, and abort signals before calling `agent.steer()`, preventing an in-flight step nudge from ever leaking into a newly started turn.
+- **Session memory cleanup**: listens to `agent/disposed` to abort any in-flight supervisor request and delete the session entry from the internal `states` Map.
+- **Prompt hygiene**: sanitizes tool names injected into supervisor prompts (strips newlines/tabs and truncates to 48 chars) and replaces hardcoded main-model wording in `SUPERVISOR_SYSTEM` with a generic description.
+
+### Features & Long-Turn Improvements
+- **Consecutive silent circuit-breaker (`maxConsecutiveWhacks`)**: separates consecutive silent nudges (default `3`, reset as soon as the main model emits visible text) from the per-turn hard cap (`maxWhacksPerTurn`, raised from `3` to `12`), so long multi-minute PTC turns stay supervised after the model complies while stubborn silent loops still stop cleanly.
+- **Mid-turn user steer (`busyEnter: steer`) quota reset**: detects human `user/message` (`source.kind === 'user'`) arriving mid-turn after assistant activity, aborts any stale in-flight step nudge, and resets counters for the new sub-task while ignoring `whip-supervisor` notices and system context events.
+- **PTC real sub-tool awareness**: listens to `tool/ptc-dispatch-start` so supervisor prompts see actual sub-tools (`bash`, `read`, `glob`, etc.) instead of only `run_code`.
+- **Schemastery `Config` schema export**: exports `Config` (via optional host `@deepseek-ai/schemastery`, zero runtime dependencies) and `buildConfigSchema` so DSH Settings renders a native configuration form for switching `provider`, `model`, limits, and cooldown.
+
 ## 0.1.3 — 2026-12-16
 
 - Icon polish: four-stop blue gradient bubble with gloss highlight and inner shading, four-stop golden lightning bolt with white keyline and inner glint, plus two four-point sparkles.
