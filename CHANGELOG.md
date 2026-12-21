@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.1 — 2026-12-21
+
+- **Hook cancellation wired into in-flight step whips**: `agent/turn-stopping` now forwards its hook `signal` into `st.inflightAbort` / `st.turnAbort` and races `await st.inflight` against `signal` abort, verifying `signal.aborted` before continuing so cancelling during turn-stopping can never leak a stale `agent.steer()` into a new turn.
+- **Native DSH Settings live forms (`.volatile()`)**: marks all `Config` schema fields `.volatile()` for DSH 0.3.0-rc.4 `dsh-settings` form projection and unwraps `Volatile` `.get()` values live on every read, enabling hot configuration updates (including `provider`, `model`, `enabled`, limits, and cooldown) without restart.
+- **Automatic `UNSUPPORTED_REASONING_EFFORT` fallback retry**: when a switched supervisor model rejects `reasoningEffort` (via thrown `LlmError` or stream `finish` error), automatically retries once without `reasoningEffort` before falling back to static text.
+- **Metadata & tests**: unified `locale/en.json` title casing to `Supervisor Whip` and expanded the unit test suite to 25 tests covering turn-stopping cancellation races, live `Volatile` hot updates, and `UNSUPPORTED_REASONING_EFFORT` retries.
+
 ## 0.2.0 — 2026-12-17
 
 ### Fixes & Reliability

@@ -1,6 +1,6 @@
 {
   "name": "dsh-whip-supervisor",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "A DeepSeek Harness host-only plugin: a separate supervisor model nudges the main model into writing user-visible text when it would only think and call tools.",
   "license": "MIT",
   "author": "caseclose",

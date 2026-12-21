@@ -219,10 +219,10 @@ plugin_manager({ action: "install_bundle", target: "/path/to/dsh-whip-supervisor
 
 | 选项 | 类型 | 默认值 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `enabled` | `boolean` | `true` | 设为 `false` 时不注册任何事件监听 |
+| `enabled` | `boolean` | `true` | 设为 `false` 时即时停用所有鞭策注入（支持设置页热切换） |
 | `provider` | `string` | `"deepseek-account"` | 监督模型所属的 DSH LLM provider |
 | `model` | `string` | `"deepseek-flash"` | 监督模型 ID |
-| `reasoningEffort` | `string` | `"off"` | 非空字符串时透传给监督模型；设为空串 `""` 可省略 |
+| `reasoningEffort` | `string` | `"off"` | 非空字符串时透传给监督模型；遇到不支持该参数的模型（`UNSUPPORTED_REASONING_EFFORT`）自动去掉后重试一次，也可直接设为空串 `""` 省略 |
 | `maxTokens` | `number` | `160` | 监督模型最大输出 token（下限 `16`） |
 | `temperature` | `number` | `0.9` | 监督模型采样温度（`0`–`2`） |
 | `timeoutMs` | `number` | `15000` | 单次监督调用超时毫秒数（下限 `1000`） |
@@ -242,11 +242,11 @@ plugin_manager({ action: "install_bundle", target: "/path/to/dsh-whip-supervisor
 插件围绕“**绝不干扰主任务、绝不失控刷屏、绝不跨轮串扰**”设计了 6 道保护机制：
 
 - **双层频次与并发限制**：单轮总上限 `maxWhacksPerTurn`（默认 `12`）+ 连续无效熔断 `maxConsecutiveWhacks`（默认 `3`，开口即重置）；步级触发受 `cooldownMs` 冷却约束；单会话同时最多仅允许 1 个在途监督请求（`inflight`）。
-- **防跨轮竞态与完整取消链路**：每轮维护独立 `AbortController`，结合 `timeoutMs`、外部 `signal`、主模型提前开口、中途用户插话及插件 `dispose`；`turn/end` 或切轮时立即中止在途请求，并在 `agent.steer()` 前再次校验状态归属与轮次号，杜绝旧轮催促注入新轮。
+- **防跨轮竞态与完整取消链路**：每轮维护独立 `AbortController`，结合 `timeoutMs`、外部 `signal`（含 `agent/turn-stopping` hook 的取消信号）、主模型提前开口、中途用户插话及插件 `dispose`；`turn/end`、收尾取消或切轮时立即中止在途请求，并在 `agent.steer()` 前再次校验状态归属与轮次号，杜绝旧轮催促注入新轮。
 - **会话销毁内存回收**：监听 `agent/disposed`，及时中止在途请求并从内部 `states` Map 删除该会话，长驻运行零泄漏。
 - **会话精准隔离**：自动忽略 `origin === "subagent"`、`origin === "side"` 以及 `delegationDepth > 0` 的派生会话。
-- **故障静默降级**：监督模型返回 `error` / `aborted`、网络抛异常或输出为空时永不向上抛错，自动回退内置静态中文催促文案。
-- **零侵入关闭与零依赖**：`enabled: false` 时不注册任何监听；零运行时外部依赖（`@deepseek-ai/schemastery` 仅为可选宿主 peer）。
+- **故障静默降级**：监督模型遇到 `UNSUPPORTED_REASONING_EFFORT` 时自动去掉 `reasoningEffort` 重试一次；其余错误、超时或空输出永不向上抛错，自动回退内置静态中文催促文案。
+- **设置页热改与零依赖**：全部配置字段均声明 `.volatile()` 支持 DSH 设置页实时热改（`enabled: false` 即时停用）；零运行时外部依赖（`@deepseek-ai/schemastery` 仅为可选宿主 peer）。
 
 ---
 

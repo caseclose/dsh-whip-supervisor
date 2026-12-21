@@ -219,10 +219,10 @@ The plugin exports a Schemastery `Config` schema so you can configure `provider`
 
 | Option | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `enabled` | `boolean` | `true` | `false` registers no listeners at all |
+| `enabled` | `boolean` | `true` | `false` disables nudges live without restart (`.volatile()`) |
 | `provider` | `string` | `"deepseek-account"` | Registered DSH LLM provider for the supervisor |
 | `model` | `string` | `"deepseek-flash"` | Supervisor model identifier |
-| `reasoningEffort` | `string` | `"off"` | Forwarded when non-empty; set `""` to omit |
+| `reasoningEffort` | `string` | `"off"` | Forwarded when non-empty; auto-retried once without it on `UNSUPPORTED_REASONING_EFFORT`, or set `""` to omit |
 | `maxTokens` | `number` | `160` | Supervisor max output tokens (min `16`) |
 | `temperature` | `number` | `0.9` | Supervisor sampling temperature (`0`–`2`) |
 | `timeoutMs` | `number` | `15000` | Supervisor call timeout in ms (min `1000`) |
@@ -242,11 +242,11 @@ The plugin exports a Schemastery `Config` schema so you can configure `provider`
 Six built-in guardrails keep the plugin non-intrusive and rock-solid:
 
 - **Two-tier rate & concurrency caps** — `maxWhacksPerTurn` (`12`) total cap + `maxConsecutiveWhacks` (`3`, reset on visible text) circuit-breaker, `cooldownMs` between step nudges, and at most one `inflight` supervisor request per session.
-- **Anti-race cancellation** — each turn owns an `AbortController` cancelled immediately on `turn/end`, superseded `turn/start`, visible text arrival, or plugin disposal; before `agent.steer()`, the plugin re-verifies session state identity, turn number, and abort status so stale nudges never leak across turns.
+- **Anti-race cancellation** — each turn owns an `AbortController` cancelled immediately on `turn/end`, `agent/turn-stopping` signal abort, superseded `turn/start`, visible text arrival, or plugin disposal; before `agent.steer()`, the plugin re-verifies session state identity, turn number, and abort status so stale nudges never leak across turns.
 - **Automatic memory cleanup** — listens to `agent/disposed` to abort in-flight calls and evict session state from the internal `states` Map.
 - **Session isolation** — skips `origin === "subagent"`, `origin === "side"`, and any session with `delegationDepth > 0`.
-- **Silent fallback** — supervisor errors, timeouts, or empty outputs never throw; built-in static lines take over automatically.
-- **Zero-cost disable & zero runtime deps** — `enabled: false` registers zero listeners; `@deepseek-ai/schemastery` is an optional host peer dependency only.
+- **Silent fallback** — automatically retries once without `reasoningEffort` on `UNSUPPORTED_REASONING_EFFORT`; other supervisor errors, timeouts, or empty outputs never throw and fall back to built-in static lines.
+- **Live Settings UI & zero runtime deps** — all schema fields use `.volatile()` for live editing in DSH Settings (including toggling `enabled: false`); `@deepseek-ai/schemastery` is an optional host peer dependency only.
 
 ---
 

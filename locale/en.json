@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "Supervisor whip",
-    "description": "When the main model only thinks and calls tools without writing user-visible text, a separate supervisor model (default deepseek-account / deepseek-flash, configurable in Settings or cordis.patch.yml) writes a one-line Chinese nudge and injects it as a notice via agent.steer(). Step-level triggers fire after 2 silent tool-only steps with a 30s cooldown, while agent/turn-stopping catches silent endings without waiting on the step cooldown; caps at 3 consecutive silent nudges (reset once the model speaks) and 12 per turn, resets quota on mid-turn user steers, reads PTC sub-tool names, falls back to static text on failure, and skips subagent/side sessions."
+    "title": "Supervisor Whip",
+    "description": "When the main model only thinks and calls tools without writing user-visible text, a separate supervisor model (default deepseek-account / deepseek-flash, live-configurable in DSH Settings via .volatile() fields or cordis.patch.yml; auto-retries without reasoningEffort if unsupported) writes a one-line Chinese nudge and injects it as a notice via agent.steer(). Step-level triggers fire after 2 silent tool-only steps with a 30s cooldown, while agent/turn-stopping catches silent endings without waiting on the step cooldown; caps at 3 consecutive silent nudges (reset once the model speaks) and 12 per turn, resets quota on mid-turn user steers, reads PTC sub-tool names, falls back to static text on failure, and skips subagent/side sessions."
   }
 }

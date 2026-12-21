@@ -47,22 +47,23 @@ export const DEFAULTS = Object.freeze({
 
 export function buildConfigSchema(z) {
   if (!z || typeof z.object !== 'function') return undefined;
+  const live = (node) => (typeof node?.volatile === 'function' ? node.volatile() : node);
   return z.object({
-    enabled: z.boolean().default(DEFAULTS.enabled).description('Enable or disable whip-supervisor listeners'),
-    provider: z.string().default(DEFAULTS.provider).description('Registered DSH LLM provider for the supervisor model'),
-    model: z.string().default(DEFAULTS.model).description('Supervisor model identifier'),
-    reasoningEffort: z.string().default(DEFAULTS.reasoningEffort).description('Forwarded when non-empty; set "" to omit'),
-    maxTokens: z.number().step(1).min(16).default(DEFAULTS.maxTokens).description('Max output tokens for supervisor calls'),
-    temperature: z.number().min(0).max(2).default(DEFAULTS.temperature).description('Supervisor sampling temperature'),
-    timeoutMs: z.number().step(1).min(1000).default(DEFAULTS.timeoutMs).description('Supervisor call timeout in milliseconds'),
-    maxWhacksPerTurn: z.number().step(1).min(0).default(DEFAULTS.maxWhacksPerTurn).description('Hard cap on total nudges per turn (0 disables steering)'),
-    maxConsecutiveWhacks: z.number().step(1).min(1).default(DEFAULTS.maxConsecutiveWhacks).description('Max consecutive nudges while the model stays silent; resets on visible text'),
-    cooldownMs: z.number().step(1).min(0).default(DEFAULTS.cooldownMs).description('Minimum interval between step-level nudges in milliseconds (does not block agent/turn-stopping)'),
-    silentStepsBeforeWhip: z.number().step(1).min(1).default(DEFAULTS.silentStepsBeforeWhip).description('Consecutive tool-only steps before triggering a step-level nudge'),
-    whipOnToolOnlyStep: z.boolean().default(DEFAULTS.whipOnToolOnlyStep).description('Enable step-level nudges (when false, only agent/turn-stopping runs)'),
-    maxNudgeChars: z.number().step(1).min(10).default(DEFAULTS.maxNudgeChars).description('Max character length of sanitized nudge text'),
-    fallbackStep: z.string().default(DEFAULTS.fallbackStep).description('Static fallback text when a step-level supervisor call fails or times out'),
-    fallbackTurn: z.string().default(DEFAULTS.fallbackTurn).description('Static fallback text when a turn-stopping supervisor call fails or times out'),
+    enabled: live(z.boolean().default(DEFAULTS.enabled).description('Enable or disable whip-supervisor nudges live')),
+    provider: live(z.string().default(DEFAULTS.provider).description('Registered DSH LLM provider for the supervisor model')),
+    model: live(z.string().default(DEFAULTS.model).description('Supervisor model identifier')),
+    reasoningEffort: live(z.string().default(DEFAULTS.reasoningEffort).description('Forwarded when non-empty; auto-retried once without it on UNSUPPORTED_REASONING_EFFORT, or set "" to omit')),
+    maxTokens: live(z.number().step(1).min(16).default(DEFAULTS.maxTokens).description('Max output tokens for supervisor calls')),
+    temperature: live(z.number().min(0).max(2).default(DEFAULTS.temperature).description('Supervisor sampling temperature')),
+    timeoutMs: live(z.number().step(1).min(1000).default(DEFAULTS.timeoutMs).description('Supervisor call timeout in milliseconds')),
+    maxWhacksPerTurn: live(z.number().step(1).min(0).default(DEFAULTS.maxWhacksPerTurn).description('Hard cap on total nudges per turn (0 disables steering)')),
+    maxConsecutiveWhacks: live(z.number().step(1).min(1).default(DEFAULTS.maxConsecutiveWhacks).description('Max consecutive nudges while the model stays silent; resets on visible text')),
+    cooldownMs: live(z.number().step(1).min(0).default(DEFAULTS.cooldownMs).description('Minimum interval between step-level nudges in milliseconds (does not block agent/turn-stopping)')),
+    silentStepsBeforeWhip: live(z.number().step(1).min(1).default(DEFAULTS.silentStepsBeforeWhip).description('Consecutive tool-only steps before triggering a step-level nudge')),
+    whipOnToolOnlyStep: live(z.boolean().default(DEFAULTS.whipOnToolOnlyStep).description('Enable step-level nudges (when false, only agent/turn-stopping runs)')),
+    maxNudgeChars: live(z.number().step(1).min(10).default(DEFAULTS.maxNudgeChars).description('Max character length of sanitized nudge text')),
+    fallbackStep: live(z.string().default(DEFAULTS.fallbackStep).description('Static fallback text when a step-level supervisor call fails or times out')),
+    fallbackTurn: live(z.string().default(DEFAULTS.fallbackTurn).description('Static fallback text when a turn-stopping supervisor call fails or times out')),
   });
 }
 
@@ -111,28 +112,44 @@ const SUPERVISOR_SYSTEM = [
   '4. 不要要求主模型调用任何工具。',
 ].join('\n');
 
+function unwrapVolatile(value) {
+  let cur = value;
+  let depth = 0;
+  while (cur && typeof cur === 'object' && typeof cur.get === 'function' && depth < 8) {
+    cur = cur.get();
+    depth += 1;
+  }
+  return cur;
+}
+
 function normalizeConfig(config) {
-  const c = config && typeof config === 'object' ? config : {};
+  const raw = unwrapVolatile(config);
+  const c = raw && typeof raw === 'object' ? raw : {};
+  const read = (key) => unwrapVolatile(c[key]);
   const num = (value, fallback, min) =>
     typeof value === 'number' && Number.isFinite(value) && value >= min ? value : fallback;
   const str = (value, fallback) =>
     typeof value === 'string' && value.trim().length > 0 ? value.trim() : fallback;
+  const enabled = read('enabled');
+  const reasoningEffort = read('reasoningEffort');
+  const temperature = read('temperature');
+  const whipOnToolOnlyStep = read('whipOnToolOnlyStep');
   return {
-    enabled: c.enabled !== false,
-    provider: str(c.provider, DEFAULTS.provider),
-    model: str(c.model, DEFAULTS.model),
-    reasoningEffort: typeof c.reasoningEffort === 'string' ? c.reasoningEffort.trim() : DEFAULTS.reasoningEffort,
-    maxTokens: Math.floor(num(c.maxTokens, DEFAULTS.maxTokens, 16)),
-    temperature: typeof c.temperature === 'number' && Number.isFinite(c.temperature) ? c.temperature : DEFAULTS.temperature,
-    timeoutMs: num(c.timeoutMs, DEFAULTS.timeoutMs, 1000),
-    maxWhacksPerTurn: Math.floor(num(c.maxWhacksPerTurn, DEFAULTS.maxWhacksPerTurn, 0)),
-    maxConsecutiveWhacks: Math.floor(num(c.maxConsecutiveWhacks, DEFAULTS.maxConsecutiveWhacks, 1)),
-    cooldownMs: num(c.cooldownMs, DEFAULTS.cooldownMs, 0),
-    silentStepsBeforeWhip: Math.floor(num(c.silentStepsBeforeWhip, DEFAULTS.silentStepsBeforeWhip, 1)),
-    whipOnToolOnlyStep: c.whipOnToolOnlyStep !== false,
-    maxNudgeChars: Math.floor(num(c.maxNudgeChars, DEFAULTS.maxNudgeChars, 10)),
-    fallbackStep: str(c.fallbackStep, DEFAULTS.fallbackStep),
-    fallbackTurn: str(c.fallbackTurn, DEFAULTS.fallbackTurn),
+    enabled: enabled !== false,
+    provider: str(read('provider'), DEFAULTS.provider),
+    model: str(read('model'), DEFAULTS.model),
+    reasoningEffort: typeof reasoningEffort === 'string' ? reasoningEffort.trim() : DEFAULTS.reasoningEffort,
+    maxTokens: Math.floor(num(read('maxTokens'), DEFAULTS.maxTokens, 16)),
+    temperature: typeof temperature === 'number' && Number.isFinite(temperature) ? temperature : DEFAULTS.temperature,
+    timeoutMs: num(read('timeoutMs'), DEFAULTS.timeoutMs, 1000),
+    maxWhacksPerTurn: Math.floor(num(read('maxWhacksPerTurn'), DEFAULTS.maxWhacksPerTurn, 0)),
+    maxConsecutiveWhacks: Math.floor(num(read('maxConsecutiveWhacks'), DEFAULTS.maxConsecutiveWhacks, 1)),
+    cooldownMs: num(read('cooldownMs'), DEFAULTS.cooldownMs, 0),
+    silentStepsBeforeWhip: Math.floor(num(read('silentStepsBeforeWhip'), DEFAULTS.silentStepsBeforeWhip, 1)),
+    whipOnToolOnlyStep: whipOnToolOnlyStep !== false,
+    maxNudgeChars: Math.floor(num(read('maxNudgeChars'), DEFAULTS.maxNudgeChars, 10)),
+    fallbackStep: str(read('fallbackStep'), DEFAULTS.fallbackStep),
+    fallbackTurn: str(read('fallbackTurn'), DEFAULTS.fallbackTurn),
   };
 }
 
@@ -237,13 +254,37 @@ function buildPrompt(kind, meta, st) {
   ].filter(Boolean).join('\n');
 }
 
-async function callSupervisor(ctx, cfg, promptText, signal) {
+function isUnsupportedReasoningEffort(err) {
+  if (!err || typeof err !== 'object') return false;
+  return err.code === 'UNSUPPORTED_REASONING_EFFORT'
+    || err.failure?.code === 'UNSUPPORTED_REASONING_EFFORT';
+}
+
+function waitForInflightWithSignal(inflight, signal) {
+  if (!signal) return inflight;
+  if (signal.aborted) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (value) => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener('abort', onAbort);
+      resolve(value);
+    };
+    const onAbort = () => done(false);
+    signal.addEventListener('abort', onAbort, { once: true });
+    inflight.then((did) => done(Boolean(did)), () => done(false));
+  });
+}
+
+async function streamSupervisorOnce(ctx, cfg, promptText, signal, includeReasoningEffort) {
   let text = '';
   let failed = false;
+  let unsupportedReasoning = false;
   const options = {
     provider: cfg.provider,
     model: cfg.model,
-    ...(cfg.reasoningEffort ? { reasoningEffort: cfg.reasoningEffort } : {}),
+    ...(includeReasoningEffort && cfg.reasoningEffort ? { reasoningEffort: cfg.reasoningEffort } : {}),
     system: SUPERVISOR_SYSTEM,
     messages: [{ role: 'user', content: [{ type: 'text', text: promptText }] }],
     temperature: cfg.temperature,
@@ -258,16 +299,37 @@ async function callSupervisor(ctx, cfg, promptText, signal) {
       text += chunk.text;
     } else if (chunk.type === 'finish') {
       const kind = chunk.reason?.kind;
-      if (kind === 'error' || kind === 'aborted') failed = true;
+      if (kind === 'error' || kind === 'aborted') {
+        failed = true;
+        if (isUnsupportedReasoningEffort(chunk.reason?.failure)) {
+          unsupportedReasoning = true;
+        }
+      }
     }
   }
-  if (failed) return '';
-  return text;
+  return { text: failed ? '' : text, failed, unsupportedReasoning };
+}
+
+async function callSupervisor(ctx, cfg, promptText, signal, log) {
+  const hasEffort = Boolean(cfg.reasoningEffort);
+  try {
+    const first = await streamSupervisorOnce(ctx, cfg, promptText, signal, hasEffort);
+    if (!first.unsupportedReasoning || !hasEffort || signal?.aborted) {
+      return first.text;
+    }
+    log?.('info', 'supervisor model rejected reasoningEffort=' + JSON.stringify(cfg.reasoningEffort) + '; retrying once without reasoningEffort');
+  } catch (error) {
+    if (!hasEffort || signal?.aborted || !isUnsupportedReasoningEffort(error)) {
+      throw error;
+    }
+    log?.('info', 'supervisor model threw UNSUPPORTED_REASONING_EFFORT for ' + JSON.stringify(cfg.reasoningEffort) + '; retrying once without reasoningEffort');
+  }
+  const retry = await streamSupervisorOnce(ctx, cfg, promptText, signal, false);
+  return retry.text;
 }
 
 export function apply(ctx, config) {
-  const cfg = normalizeConfig(config);
-  if (!cfg.enabled) return;
+  const readConfig = () => normalizeConfig(config);
 
   const states = new Map();
   const pluginAbort = new AbortController();
@@ -309,7 +371,8 @@ export function apply(ctx, config) {
     const expectedTurn = st.turn;
     const expectedEpoch = st.epoch;
     const isCancelled = () =>
-      expectedTurn === null
+      !readConfig().enabled
+      || expectedTurn === null
       || states.get(sessionId) !== st
       || st.turn !== expectedTurn
       || (kind === 'step' && st.epoch !== expectedEpoch)
@@ -319,6 +382,8 @@ export function apply(ctx, config) {
       || pluginAbort.signal.aborted;
 
     try {
+      const cfg = readConfig();
+      if (!cfg.enabled) return false;
       if (st.whacks >= cfg.maxWhacksPerTurn) return false;
       if (st.consecutiveWhacks >= cfg.maxConsecutiveWhacks) return false;
       if (isCancelled()) return false;
@@ -331,7 +396,7 @@ export function apply(ctx, config) {
       let text = '';
       try {
         const prompt = buildPrompt(kind, meta, st);
-        const raw = await callSupervisor(ctx, cfg, prompt, combined.signal);
+        const raw = await callSupervisor(ctx, cfg, prompt, combined.signal, log);
         text = sanitizeNudge(raw, cfg.maxNudgeChars);
         if (!text) {
           log('info', 'supervisor returned no usable text (' + kind + '); ' + (combined.didTimeout() ? 'timed out' : 'empty/error'));
@@ -347,13 +412,14 @@ export function apply(ctx, config) {
       }
 
       if (isCancelled()) return false;
+      const latestCfg = readConfig();
       if (!text) {
-        text = kind === 'step' ? cfg.fallbackStep : cfg.fallbackTurn;
+        text = kind === 'step' ? latestCfg.fallbackStep : latestCfg.fallbackTurn;
       }
       if (isCancelled()) return false;
       if (agent.status !== 'running') return false;
-      if (st.whacks >= cfg.maxWhacksPerTurn) return false;
-      if (st.consecutiveWhacks >= cfg.maxConsecutiveWhacks) return false;
+      if (st.whacks >= latestCfg.maxWhacksPerTurn) return false;
+      if (st.consecutiveWhacks >= latestCfg.maxConsecutiveWhacks) return false;
 
       const summary = kind === 'step' ? '监工：催主模型开口汇报进展' : '监工：主模型想静默收尾，催它开口汇报';
       const message = {
@@ -371,8 +437,8 @@ export function apply(ctx, config) {
         'whipped (' + kind + ') session=' + sessionId
         + ' turn=' + st.turn
         + ' step=' + (meta.step ?? '-')
-        + ' whacks=' + st.whacks + '/' + cfg.maxWhacksPerTurn
-        + ' consecutive=' + st.consecutiveWhacks + '/' + cfg.maxConsecutiveWhacks
+        + ' whacks=' + st.whacks + '/' + latestCfg.maxWhacksPerTurn
+        + ' consecutive=' + st.consecutiveWhacks + '/' + latestCfg.maxConsecutiveWhacks
         + ' text=' + JSON.stringify(text.slice(0, 80)),
       );
       return true;
@@ -383,6 +449,8 @@ export function apply(ctx, config) {
   }
 
   function maybeWhipStep(session, st, step) {
+    const cfg = readConfig();
+    if (!cfg.enabled) return;
     if (!cfg.whipOnToolOnlyStep) return;
     if (st.inflight) return;
     if (st.whacks >= cfg.maxWhacksPerTurn) return;
@@ -423,16 +491,21 @@ export function apply(ctx, config) {
       if (!event || typeof event.type !== 'string') return;
       if (isIgnoredSession(session)) return;
       const id = session.id;
-      if (event.type === 'turn/start') {
-        setFreshState(id, event.data?.turn ?? 0, new Error('whip-supervisor: superseded by new turn'));
-        return;
-      }
       if (event.type === 'turn/end') {
         const st = states.get(id);
         if (st) {
           st.turn = null;
           abortState(st, new Error('whip-supervisor: turn ended'));
         }
+        return;
+      }
+      if (!readConfig().enabled) {
+        const st = states.get(id);
+        if (st) abortControllerSafe(st.inflightAbort, new Error('whip-supervisor: disabled'));
+        return;
+      }
+      if (event.type === 'turn/start') {
+        setFreshState(id, event.data?.turn ?? 0, new Error('whip-supervisor: superseded by new turn'));
         return;
       }
       if (event.type === 'user/message') {
@@ -512,18 +585,42 @@ export function apply(ctx, config) {
       if (isIgnoredSession(agent.session)) return;
       const id = agent.session.id;
       let st = states.get(id);
+      if (!readConfig().enabled) {
+        if (st) abortControllerSafe(st.inflightAbort, new Error('whip-supervisor: disabled'));
+        return;
+      }
       if (!st || st.turn !== turn) {
         st = setFreshState(id, turn, new Error('whip-supervisor: superseded by turn-stopping'));
       }
+      const cancelForStopping = () => {
+        const reason = signal?.reason ?? new Error('whip-supervisor: turn-stopping signal aborted');
+        abortState(st, reason);
+      };
+      if (signal?.aborted) {
+        cancelForStopping();
+        return;
+      }
       if (st.inflight) {
-        const did = await st.inflight;
+        if (signal) signal.addEventListener('abort', cancelForStopping, { once: true });
+        let did = false;
+        try {
+          did = await waitForInflightWithSignal(st.inflight, signal);
+        } finally {
+          if (signal) signal.removeEventListener('abort', cancelForStopping);
+        }
+        if (signal?.aborted || st.turnAbort.signal.aborted) {
+          cancelForStopping();
+          return;
+        }
         if (did) return;
       }
+      const liveCfg = readConfig();
+      if (!liveCfg.enabled) return;
       if (states.get(id) !== st || st.turn !== turn) return;
       if (!st.sawAssistant) return;
       if (st.lastAssistantHadText) return;
-      if (st.whacks >= cfg.maxWhacksPerTurn) return;
-      if (st.consecutiveWhacks >= cfg.maxConsecutiveWhacks) return;
+      if (st.whacks >= liveCfg.maxWhacksPerTurn) return;
+      if (st.consecutiveWhacks >= liveCfg.maxConsecutiveWhacks) return;
       if (signal?.aborted || st.turnAbort.signal.aborted) return;
       await runWhip(agent, st, 'turn', { step: st.steps }, signal, undefined);
     } catch (error) {

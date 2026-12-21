@@ -441,7 +441,163 @@ test('aborted turn signal does not steer', async () => {
   assert.equal(h.steered.length, 0);
 });
 
-test('buildConfigSchema defines all configuration keys with defaults and descriptions', () => {
+test('turn-stopping signal abort cancels in-flight step whip and prevents post-cancel steer', async () => {
+  const gate = deferred();
+  let stepSignal = null;
+  const h = makeHarness({
+    config: { cooldownMs: 0 },
+    streamImpl: async function* (options) {
+      stepSignal = options.signal;
+      // Intentionally ignore abort and resolve after hook signal aborts
+      await gate.promise;
+      yield { type: 'text-delta', text: '取消后绝不应注入的旧催促' };
+      yield { type: 'finish', reason: { kind: 'stop' } };
+    },
+  });
+
+  h.emitSession({ type: 'turn/start', data: { turn: 1 } });
+  h.emitSession(toolOnly(1, 1));
+  h.emitSession(toolOnly(1, 2));
+  await tick();
+  assert.equal(h.llmCalls.length, 1);
+  assert.ok(stepSignal && !stepSignal.aborted);
+
+  const ac = new AbortController();
+  const stoppingDone = h.emitStopping(1, ac.signal);
+  await tick();
+  // User cancels while agent/turn-stopping is awaiting st.inflight (before turn/end)
+  ac.abort(new Error('user cancelled'));
+  await stoppingDone;
+  assert.equal(stepSignal.aborted, true, 'hook signal abort immediately cancels in-flight step call');
+
+  // Even when the uncooperative step stream resolves later, agent.steer() must NOT be called
+  gate.resolve();
+  await tick();
+  assert.equal(h.steered.length, 0, 'cancelled turn-stopping must not leak a steer into next turn');
+  assert.equal(h.llmCalls.length, 1, 'must not spawn a second turn-level supervisor call after abort');
+});
+
+test('already-aborted turn-stopping signal aborts in-flight step whip immediately', async () => {
+  const gate = deferred();
+  let stepSignal = null;
+  const h = makeHarness({
+    config: { cooldownMs: 0 },
+    streamImpl: async function* (options) {
+      stepSignal = options.signal;
+      await gate.promise;
+      yield { type: 'text-delta', text: '不应注入' };
+      yield { type: 'finish', reason: { kind: 'stop' } };
+    },
+  });
+
+  h.emitSession({ type: 'turn/start', data: { turn: 1 } });
+  h.emitSession(toolOnly(1, 1));
+  h.emitSession(toolOnly(1, 2));
+  await tick();
+  assert.equal(stepSignal.aborted, false);
+
+  const ac = new AbortController();
+  ac.abort();
+  await h.emitStopping(1, ac.signal);
+  assert.equal(stepSignal.aborted, true);
+
+  gate.resolve();
+  await tick();
+  assert.equal(h.steered.length, 0);
+});
+
+test('Volatile config fields (.get()) are read live and support hot updates without remount', async () => {
+  const makeVolatile = (initial) => {
+    let val = initial;
+    return { get: () => val, set: (next) => { val = next; } };
+  };
+  const enabled = makeVolatile(true);
+  const provider = makeVolatile('custom-openai');
+  const model = makeVolatile('gpt-5-mini');
+  const cooldownMs = makeVolatile(0);
+
+  const h = makeHarness({
+    streamImpl: okStream,
+    config: { enabled, provider, model, cooldownMs },
+  });
+
+  h.emitSession({ type: 'turn/start', data: { turn: 1 } });
+  h.emitSession(toolOnly(1, 1));
+  h.emitSession(toolOnly(1, 2));
+  await tick();
+  assert.equal(h.llmCalls.length, 1);
+  assert.equal(h.llmCalls[0].provider, 'custom-openai');
+  assert.equal(h.llmCalls[0].model, 'gpt-5-mini');
+  assert.equal(h.steered.length, 1);
+
+  // Hot-update supervisor route via Volatile without remounting plugin
+  provider.set('anthropic');
+  model.set('claude-haiku');
+  h.emitSession(toolOnly(1, 3));
+  await tick();
+  assert.equal(h.llmCalls.length, 2);
+  assert.equal(h.llmCalls[1].provider, 'anthropic');
+  assert.equal(h.llmCalls[1].model, 'claude-haiku');
+  assert.equal(h.steered.length, 2);
+
+  // Live toggle enabled -> false immediately stops steering
+  enabled.set(false);
+  h.emitSession(toolOnly(1, 4));
+  await tick();
+  await h.emitStopping(1);
+  assert.equal(h.llmCalls.length, 2);
+  assert.equal(h.steered.length, 2);
+});
+
+test('UNSUPPORTED_REASONING_EFFORT stream finish retries once without reasoningEffort', async () => {
+  const h = makeHarness({
+    config: { provider: 'openai', model: 'gpt-4o-mini', reasoningEffort: 'off', cooldownMs: 0 },
+    streamImpl: async function* (options) {
+      if ('reasoningEffort' in options) {
+        yield { type: 'finish', reason: { kind: 'error', failure: { code: 'UNSUPPORTED_REASONING_EFFORT', message: 'unsupported' } } };
+        return;
+      }
+      yield { type: 'text-delta', text: '重试成功，快给用户汇报！' };
+      yield { type: 'finish', reason: { kind: 'stop' } };
+    },
+  });
+
+  h.emitSession({ type: 'turn/start', data: { turn: 1 } });
+  h.emitSession(toolOnly(1, 1));
+  h.emitSession(toolOnly(1, 2));
+  await tick();
+  assert.equal(h.llmCalls.length, 2);
+  assert.equal(h.llmCalls[0].reasoningEffort, 'off');
+  assert.equal('reasoningEffort' in h.llmCalls[1], false);
+  assert.equal(h.steered.length, 1);
+  assert.equal(h.steered[0].content[0].text, '重试成功，快给用户汇报！');
+});
+
+test('thrown UNSUPPORTED_REASONING_EFFORT retries once without reasoningEffort', async () => {
+  const h = makeHarness({
+    config: { provider: 'openai', model: 'gpt-4o-mini', reasoningEffort: 'off', cooldownMs: 0 },
+    streamImpl: (options) => {
+      if ('reasoningEffort' in options) {
+        const err = new Error('model does not support reasoning effort');
+        err.code = 'UNSUPPORTED_REASONING_EFFORT';
+        throw err;
+      }
+      return okStream();
+    },
+  });
+
+  h.emitSession({ type: 'turn/start', data: { turn: 1 } });
+  h.emitSession(toolOnly(1, 1));
+  await tick();
+  await h.emitStopping(1);
+  assert.equal(h.llmCalls.length, 2);
+  assert.equal(h.llmCalls[0].reasoningEffort, 'off');
+  assert.equal('reasoningEffort' in h.llmCalls[1], false);
+  assert.equal(h.steered.length, 1);
+  assert.equal(h.steered[0].content[0].text, '别闷头干活了，快向用户汇报进展！');
+});
+
+test('buildConfigSchema defines all configuration keys as volatile with defaults and descriptions', () => {
   const makeNode = (type) => {
     const node = { type, meta: {} };
     node.default = (v) => { node.meta.default = v; return node; };
@@ -449,6 +605,7 @@ test('buildConfigSchema defines all configuration keys with defaults and descrip
     node.min = (v) => { node.meta.min = v; return node; };
     node.max = (v) => { node.meta.max = v; return node; };
     node.step = (v) => { node.meta.step = v; return node; };
+    node.volatile = () => { node.meta.volatile = true; return node; };
     return node;
   };
   const fakeZ = {
@@ -462,6 +619,7 @@ test('buildConfigSchema defines all configuration keys with defaults and descrip
   for (const key of Object.keys(DEFAULTS)) {
     assert.ok(schema.dict[key], 'missing config schema key: ' + key);
     assert.equal(schema.dict[key].meta.default, DEFAULTS[key]);
+    assert.equal(schema.dict[key].meta.volatile, true, 'expected volatile on key: ' + key);
     assert.equal(typeof schema.dict[key].meta.description, 'string');
     assert.ok(schema.dict[key].meta.description.length > 0);
   }
