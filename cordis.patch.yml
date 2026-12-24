@@ -9,8 +9,17 @@
         provider: deepseek-account
         model: deepseek-flash
         reasoningEffort: off
+        language: auto
+        persona: whip
+        contextAware: true
+        tieredEscalation: false
         maxWhacksPerTurn: 12
         maxConsecutiveWhacks: 3
         cooldownMs: 30000
         silentStepsBeforeWhip: 2
+        silentMsBeforeWhip: 60000
+        ignoreFillerText: true
+        doomLoopThreshold: 3
+        verifyOnToolError: true
+        watchSubagents: false
         timeoutMs: 15000

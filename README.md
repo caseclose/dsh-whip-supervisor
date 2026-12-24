@@ -1,10 +1,11 @@
 <div align="center">
   <img src="./icon.svg" width="92" height="92" alt="dsh-whip-supervisor icon" />
   <h1>dsh-whip-supervisor</h1>
-  <p><strong>主模型只顾闷头调工具不说话？让另一个独立模型来抽它鞭子。</strong></p>
+  <p><strong>主模型沉默调工具、原地死循环、带报错草率收尾？让独立监工模型现场纠偏。</strong></p>
   <p>
-    Host-only 的 <a href="https://github.com/deepseek-ai">DeepSeek Harness</a>（DSH）插件 —— 监听主会话沉默步骤与收尾时机，<br />
-    请独立监督模型现场生成一句中文催促，通过 <code>agent.steer()</code> 作为 <code>notice</code> 注入上下文，让主模型立刻开口汇报。
+    零依赖 Host-only 的 <a href="https://github.com/deepseek-ai">DeepSeek Harness</a>（DSH）运行时行为监工 ——<br />
+    结合上下文现场快照、中英双语自动匹配、5 种人设预设、反敷衍水话、死循环打断与报错收尾验收，<br />
+    通过 <code>agent.steer()</code> 注入精炼 <code>notice</code>，让主模型时刻清晰汇报、不空转、不糊弄。
   </p>
   <p>
     <a href="https://www.npmjs.com/package/dsh-whip-supervisor"><img src="https://img.shields.io/npm/v/dsh-whip-supervisor?style=flat-square&amp;logo=npm&amp;logoColor=white&amp;label=npm&amp;labelColor=18181B&amp;color=3A50F2" alt="npm version" /></a>
@@ -35,21 +36,21 @@
     <source media="(prefers-color-scheme: dark)" srcset="./assets/preview-zh-dark.png" />
     <img src="./assets/preview-zh-light.png" width="100%" alt="dsh-whip-supervisor 启用前后对话流对比：连续两步沉默调工具后自动注入金色 notice，主模型立刻开口汇报进展" />
   </picture>
-  <sub>左：无插件时连续只调工具、用户长时间看不到正文 &nbsp;·&nbsp; 右：启用后自动以 <code>notice</code> 注入催促，界面渲染为上下文提示行而非用户气泡</sub>
+  <sub>左：无插件时连续只调工具、用户长时间看不到正文 &nbsp;·&nbsp; 右：启用后自动以 <code>notice</code> 注入上下文感知催促，界面渲染为提示行而非用户气泡</sub>
 </p>
 
 ---
 
 ## 为什么需要它
 
-| 常见痛点 | `dsh-whip-supervisor` 的解法 |
+| 常见痛点 | `dsh-whip-supervisor`（`v0.3.0`）的解法 |
 | :--- | :--- |
-| **长时间“深度求索中…”**<br />对话里只不断刷出思考和工具调用行，用户不知道卡在哪 | **步级监测**：同一轮连续 2 步只调工具且无可见文字，自动请监工写一句催促（步级冷却 30s） |
-| **长任务前两分钟就把配额打光**<br />复杂 PTC 长回合几十步，旧版固定 3 次打完后整轮彻底失声 | **连续无效熔断 + 长回合配额**：主模型开口即清零连续无效计数（默认 `maxConsecutiveWhacks: 3`），单轮硬上限 `12`，中途用户插话（`busyEnter: steer`）还会自动刷新配额 |
-| **静默收尾**<br />一轮跑完了，界面上连一句总结文字都没有 | **收尾拦截**：在 `agent/turn-stopping` 时若最后一条 assistant 仍无文字，立即拦截再催一次（不受步级冷却限制） |
-| **PTC 下工具名清一色都是 `run_code`**<br />监督模型看不到主模型实际在干什么 | **PTC 子工具感知**：监听 `tool/ptc-dispatch-start`，把真实子工具名（`bash`、`read`、`glob` 等，经防注入清洗截断）传给监督模型 |
-| **担心监督模型慢、挂掉或跨轮误伤**<br />额外模型调用不能拖慢、打断主任务，更不能串到下一轮 | **严密取消与兜底**：每轮独立 `AbortController`、`turn/end` 与 `agent/disposed` 立即取消并清理状态；超时或异常静默回退内置静态文案 |
-| **不想干扰子代理**<br />后台 `subagent` / `side` 本就不需要对用户说话 | **精准隔离**：自动跳过 `subagent`、`side` 以及 `delegationDepth > 0` 的委派会话 |
+| **长时间“深度求索中…”或单步慢命令干等**<br />连续调工具不写字，或一步 `bash` 跑超过一分钟没反馈 | **步数 + 耗时双维度监测**：连续 2 步无实质正文 **或** 沉默时长超过 `silentMsBeforeWhip`（默认 60s），自动注入现场催促（步级冷却 30s） |
+| **“假开口”敷衍绕过监工**<br />主模型每步吐一句“让我看看 / Let me check”就骗过检测 | **反水话检测（`ignoreFillerText`）**：识别与工具调用伴生的短口水过渡语，不重置沉默计数，并明确告诉监工它在敷衍 |
+| **原地死循环 / 鬼打墙重试**<br />主模型对着同一个报错反复重试 3~5 次，边道歉边撞墙 | **死循环打断（`doomLoopThreshold: 3`）**：监测相同工具参数连续重试或连续 `tool/result` 报错（即使中间有文字），带着脱敏报错摘要强制要求换思路或汇报卡点 |
+| **静默收尾 或 带着未解决报错宣称“已完成”**<br />最后没写总结，或刚跑完报错的测试就草率结案 | **双收尾把关（`agent/turn-stopping`）**：无正文直接拦截催汇报；若末次工具仍为未解决报错，启动 **PASS 收尾验收门禁**（已如实汇报则 `PASS` 放行，粉饰完工则打回；监工异常时 fail-open 绝不卡死） |
+| **监工“盲抽”说车轱辘话 / 英文会话突然插中文**<br />只看工具名无法对症下药，连续催促重复原话 | **现场上下文快照 + 中英双语自动匹配 + 5 种人设**：注入脱敏用户目标、近期工具目标/报错、上一次催促记忆与升级提示；自动按提问语言切换中英文，支持 `whip` / `pm` / `gentle` / `strict` / `custom` 人设与可选 0-token 一级本地提醒 |
+| **PTC / Code 模式下全显示 `run_code` / 子代理卡死**<br />主会话长回合失灵或后台子代理死循环无人管 | **PTC & Code 真实子工具识别 + 可选子代理看门狗**：同时监听 `tool/ptc-dispatch-start` 与 `tool/code-dispatch-start`；默认隔离 `subagent` / `side`，可选开启 `watchSubagents` 仅打断子代理死循环（不催它对用户说话） |
 
 ---
 
@@ -58,14 +59,15 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./assets/workflow-zh-dark.png" />
-    <img src="./assets/workflow-zh-light.png" width="100%" alt="dsh-whip-supervisor 四步横向工作流：监听与过滤、双触发判定、独立监督与清洗、安全注入开口，以及底部全局安全阀" />
+    <img src="./assets/workflow-zh-light.png" width="100%" alt="dsh-whip-supervisor 四步横向工作流：监听与过滤、多维触发判定、上下文感知监督与清洗、安全注入与验收" />
   </picture>
 </p>
 
-- **步级触发**：监听 `session/event` 中的 `assistant/message` 与 `tool/ptc-dispatch-start`。一旦消息出现非空 `text` 块，立即清零 `silentStreak` 与 `consecutiveWhacks`（并中止过期的在途步级调用）；若仅含 `tool-call` 且连续达到 `silentStepsBeforeWhip`（默认 `2`）步、通过 `cooldownMs`（默认 `30000`）步级冷却，且未触及连续熔断或单轮上限，则触发监督调用。
-- **收尾拦截**：监听 `agent/turn-stopping`。若本轮确实产出过 assistant 消息但最后一条仍无可见文字，且未触及 `maxConsecutiveWhacks` / `maxWhacksPerTurn` 上限，立即再次拦下（**不受 `cooldownMs` 步级冷却限制**）——`agent.steer()` 会驱动主循环多跑一步开口汇报。
-- **中途插话重置**：当运行中途收到真实人类 `user/message`（`source.kind === "user"`，例如 `busyEnter: steer` 追加新需求）时，自动中止旧在途步级请求并重置沉默与催促配额；`whip-supervisor` 自身 notice 与 `runtime-context` 等系统消息不会误触发重置。
-- **清洗与注入**：监督模型（默认 `deepseek-account / deepseek-flash`，`reasoningEffort: off`，可在 DSH 插件设置页表单或 `cordis.patch.yml` 中修改）通过 `ctx.llm.stream()` 生成文本，经清洗后包装成 `source: { kind: "whip-supervisor", form: "notice" }` 注入主模型上下文，UI 将其显示为上下文注入行而不是伪造用户气泡。
+- **步数 + 耗时双触发与反水话**：监听 `session/event` 中的 `user/message`、`assistant/message`、`tool/call`、`tool/result`、`tool/ptc-dispatch-start` 与 `tool/code-dispatch-start`。出现实质可见正文后立即清零 `silentStreak` 与 `consecutiveWhacks`（并中止过期的在途步级调用）；伴随工具调用的短口水话（如“让我看看”“好的，我再查一下”“Let me check”）默认不重置计数。连续沉默步数达到 `silentStepsBeforeWhip`（默认 `2`）或慢工具完成后沉默时长达到 `silentMsBeforeWhip`（默认 `60000ms`），通过 `cooldownMs`（默认 `30000ms`）即触发催促。
+- **死循环实时打断**：连续 `doomLoopThreshold`（默认 `3`）次重复相同非空参数的工具调用，或连续 `3` 次 `tool/result` 报错，即使主模型在重试间隙输出了文字也会立即注入纠偏 `notice`；任意一次成功的 `tool/result` 立即清零连续报错计数。
+- **收尾双把关（静默拦截 + 报错验收）**：监听 `agent/turn-stopping`（不受步级冷却限制）。若末条 assistant 无实质文字，立即拦截催汇报；若末条有文字但本轮末次工具仍为未解决报错且开启 `verifyOnToolError`，由监督模型判断主模型是否已如实说明失败（输出 `PASS` 即放行，隐瞒或假完工则打回返工，监督异常时严格 fail-open）。
+- **上下文快照、双语、人设与梯度升级**：`contextAware: true` 时向监督模型提供脱敏后的用户目标、工具目标参数（自动屏蔽 `Bearer` / `sk-` / `ghp_` / `API_KEY=...` 等凭据片段）、错误摘要与上一次催促记忆；按 `language: auto` 自动匹配中/英文输出；开启 `tieredEscalation: true` 时第 1 次连续步级提醒走 0ms / 0-token 本地上下文模板，第 2 次起升级调用监督 LLM。
+- **中途插话重置与依从率统计**：收到真实人类 `user/message`（`source.kind === "user"`）时自动刷新本轮配额与上下文目标；`turn/end` 时对发生过介入的回合记录一行依从率（Compliance Rate）日志。
 
 <details>
 <summary><strong>查看实际注入的 <code>notice</code> 消息结构与文本清洗规则</strong></summary>
@@ -79,7 +81,7 @@
   "content": [
     {
       "type": "text",
-      "text": "连续 6 步只调工具没说话，立刻用一两句中文汇报进展。"
+      "text": "你读完 src/auth.ts 跑了两遍 npm test 都没吭声，测试到底卡在哪个用例了？先向用户说清进展再继续。"
     }
   ],
   "source": {
@@ -90,12 +92,10 @@
 }
 ```
 
-**清洗管线（`sanitizeNudge` & `sanitizeToolName`）**：
-1. 拼入监督 prompt 前的工具名先剥离 `\r` / `\n` / `\t` 并截断至 48 字符，防止换行注入；
-2. 监督输出折叠所有换行与连续空白为单个空格；
-3. 去除首尾引号与包裹符号（`"`、`'`、`“”`、`「」`、`『』`、`《》`、`*`）；
-4. 剥离可能冒出的角色前缀（如 `监工：`、`监督者：`、`Supervisor:`）及 Markdown 加粗 `**`；
-5. 按 `maxNudgeChars`（默认 `140`）截断；若清洗后为空则自动降级为内置静态回退文案。
+**清洗与脱敏管线**：
+1. 拼入监督 prompt 前的工具名、目标路径/命令与错误摘要均剥离控制符/换行/反引号并截断，且自动脱敏 `Bearer`、`sk-*`、`ghp_*`、`*TOKEN=*`、`*API_KEY=*` 等常见敏感片段；
+2. 监督输出折叠换行与多余空白，剥离首尾引号、角色前缀（如 `监工：`、`Supervisor:`）及 Markdown 加粗 `**`；
+3. 按 `maxNudgeChars`（默认 `140`）截断；步级/收尾/死循环调用失败或输出为空时，自动按当前语言降级为内置静态回退文案（报错验收门禁则 fail-open 直接放行）。
 
 </details>
 
@@ -129,16 +129,16 @@ plugin_manager({ action: "install_bundle", target: "/path/to/dsh-whip-supervisor
 ### 前置条件
 
 - **DeepSeek Harness**：`0.3.0-rc.2` 或兼容的 `0.3.x`（已通过 `engines.dsh` 声明），Node.js `>=20`。
-- **可用监督模型**：插件默认路由为 `provider: deepseek-account`、`model: deepseek-flash`、`reasoningEffort: off`。如果你未登录 DeepSeek 账号，建议在 **DSH 设置页表单** 或 `cordis.patch.yml` 中改为自己已配置的任意 LLM provider / model（自建网关、第三方兼容接口等）；未配置或调用失败时会自动降级到内置静态中文催促文案，绝不报错。
+- **可用监督模型**：插件默认路由为 `provider: deepseek-account`、`model: deepseek-flash`、`reasoningEffort: off`。如果你未登录 DeepSeek 账号，可在 **DSH 设置页表单** 或 `cordis.patch.yml` 中改为任意已注册的 LLM provider / model；未配置或调用失败时自动降级到对应语言的静态回退文案，绝不抛错。
 
 ---
 
 ## 配置指南
 
-插件已导出原生 **Schemastery `Config` schema**，可直接在 DeepSeek Harness 插件设置页的表单里修改 `provider`、`model`、上限与冷却时间；也可以通过 profile 的 `cordis.patch.yml` 声明式覆盖：
+插件导出原生 **Schemastery `Config` schema**（全部字段声明 `.volatile()`，支持 `language` / `persona` 下拉枚举），可直接在 DeepSeek Harness 设置页实时热改，也可以在 profile 的 `cordis.patch.yml` 中声明式覆盖：
 
 > [!IMPORTANT]
-> 在你 profile 的 `cordis.patch.yml` 中用相同 `id: dsh-whip-supervisor` 覆盖时，**匹配项会整体替换 `config`**，建议保留你需要的全部字段。
+> 在 profile 的 `cordis.patch.yml` 中用相同 `id: dsh-whip-supervisor` 覆盖时，**匹配项会整体替换 `config`**，建议保留所需字段。
 
 ```yaml
 - id: dsh-whip-supervisor
@@ -148,6 +148,10 @@ plugin_manager({ action: "install_bundle", target: "/path/to/dsh-whip-supervisor
     provider: deepseek-account   # 任意已注册的 DSH llm provider
     model: deepseek-flash
     reasoningEffort: off
+    language: auto               # auto | zh | en
+    persona: whip                # whip | pm | gentle | strict | custom
+    contextAware: true
+    tieredEscalation: false      # true 时第 1 鞭走 0-token 本地模板，第 2 鞭起调监督 LLM
     maxTokens: 160
     temperature: 0.9
     timeoutMs: 15000
@@ -155,17 +159,39 @@ plugin_manager({ action: "install_bundle", target: "/path/to/dsh-whip-supervisor
     maxConsecutiveWhacks: 3
     cooldownMs: 30000
     silentStepsBeforeWhip: 2
+    silentMsBeforeWhip: 60000
     whipOnToolOnlyStep: true
+    ignoreFillerText: true
+    doomLoopThreshold: 3
+    verifyOnToolError: true
+    watchSubagents: false
     maxNudgeChars: 140
-    # fallbackStep / fallbackTurn 可自定义监督失败时的静态回退文案
 ```
 
 ### 常用预设速查
 
 <details>
-<summary><strong>展开 3 套常用配置预设（温和提醒 / 仅收尾兜底 / 第三方自定义网关）</strong></summary>
+<summary><strong>展开 4 套常用配置预设（专业 PM 省钱档 / 温和提醒 / 仅收尾验收 / 自定义网关）</strong></summary>
 
 <br />
+
+**专业 PM + 省钱梯度档（第 1 鞭 0-token 本地提醒，第 2 鞭升级 PM 语气监督 LLM）**
+
+```yaml
+- id: dsh-whip-supervisor
+  name: dsh-whip-supervisor
+  config:
+    enabled: true
+    provider: deepseek-account
+    model: deepseek-flash
+    reasoningEffort: off
+    language: auto
+    persona: pm
+    tieredEscalation: true
+    contextAware: true
+    doomLoopThreshold: 3
+    verifyOnToolError: true
+```
 
 **温和提醒（每轮最多 3 次，连续 2 次熔断，60 秒冷却）**
 
@@ -177,13 +203,15 @@ plugin_manager({ action: "install_bundle", target: "/path/to/dsh-whip-supervisor
     provider: deepseek-account
     model: deepseek-flash
     reasoningEffort: off
+    persona: gentle
     maxWhacksPerTurn: 3
     maxConsecutiveWhacks: 2
     cooldownMs: 60000
     silentStepsBeforeWhip: 3
+    silentMsBeforeWhip: 90000
 ```
 
-**仅收尾兜底（过程完全不打扰，只在静默结束前拦一次）**
+**仅收尾兜底与死循环防护（平时安静，只在静默/报错收尾或死循环时出手）**
 
 ```yaml
 - id: dsh-whip-supervisor
@@ -194,11 +222,13 @@ plugin_manager({ action: "install_bundle", target: "/path/to/dsh-whip-supervisor
     model: deepseek-flash
     reasoningEffort: off
     whipOnToolOnlyStep: false
-    maxWhacksPerTurn: 1
-    maxConsecutiveWhacks: 1
+    doomLoopThreshold: 3
+    verifyOnToolError: true
+    maxWhacksPerTurn: 4
+    maxConsecutiveWhacks: 2
 ```
 
-**切换自定义网关 / 其它 provider**
+**切换自定义网关 / 其它 provider + 自定义人设提示词**
 
 ```yaml
 - id: dsh-whip-supervisor
@@ -207,46 +237,57 @@ plugin_manager({ action: "install_bundle", target: "/path/to/dsh-whip-supervisor
     enabled: true
     provider: my-gateway         # 替换为 profile 中已注册的 provider 名称
     model: fast-chat-model
-    reasoningEffort: ""          # 留空则不向该 provider 透传 reasoningEffort
-    maxWhacksPerTurn: 12
-    maxConsecutiveWhacks: 3
+    reasoningEffort: ""          # 留空则不透传 reasoningEffort
+    persona: custom
+    customSystemPrompt: "你是冷静务实的工程架构师，只输出一句简短提醒，要求主模型立刻向用户同步阶段结论与风险。"
     timeoutMs: 12000
 ```
 
 </details>
 
-### 完整配置项
+### 完整配置项（26 项全 `.volatile()` 热更新）
 
 | 选项 | 类型 | 默认值 | 说明 |
 | :--- | :--- | :--- | :--- |
 | `enabled` | `boolean` | `true` | 设为 `false` 时即时停用所有鞭策注入（支持设置页热切换） |
 | `provider` | `string` | `"deepseek-account"` | 监督模型所属的 DSH LLM provider |
 | `model` | `string` | `"deepseek-flash"` | 监督模型 ID |
-| `reasoningEffort` | `string` | `"off"` | 非空字符串时透传给监督模型；遇到不支持该参数的模型（`UNSUPPORTED_REASONING_EFFORT`）自动去掉后重试一次，也可直接设为空串 `""` 省略 |
+| `reasoningEffort` | `string` | `"off"` | 非空时透传；遇 `UNSUPPORTED_REASONING_EFFORT` 自动去掉后重试一次，设 `""` 可省略 |
+| `language` | `"auto" \| "zh" \| "en"` | `"auto"` | 催促语言：`auto` 自动匹配用户本轮提问语言，也可锁定中文或英文 |
+| `persona` | `"whip" \| "pm" \| "gentle" \| "strict" \| "custom"` | `"whip"` | 监工人设预设（暴躁监工 / 专业 PM / 温和提醒 / 强硬甲方 / 自定义） |
+| `customSystemPrompt` | `string` | `""` | 当 `persona: "custom"` 时使用的自定义监督系统提示词 |
+| `contextAware` | `boolean` | `true` | 向监督模型提供脱敏用户目标、近期工具目标/报错、上一次催促记忆与升级提示 |
+| `tieredEscalation` | `boolean` | `false` | 开启后第 1 次连续步级提醒走 0ms / 0-token 本地模板，第 2 次起升级调监督 LLM |
 | `maxTokens` | `number` | `160` | 监督模型最大输出 token（下限 `16`） |
 | `temperature` | `number` | `0.9` | 监督模型采样温度（`0`–`2`） |
 | `timeoutMs` | `number` | `15000` | 单次监督调用超时毫秒数（下限 `1000`） |
 | `maxWhacksPerTurn` | `number` | `12` | 单轮催促硬上限（设为 `0` 等效停用注入） |
-| `maxConsecutiveWhacks` | `number` | `3` | 主模型未开口前的连续催促熔断上限（下限 `1`）；出现可见 `text` 立即清零 |
-| `cooldownMs` | `number` | `30000` | 步级催促最小时间间隔（毫秒；**仅约束步级触发，不阻塞 `agent/turn-stopping` 收尾拦截**） |
-| `silentStepsBeforeWhip` | `number` | `2` | 触发步级催促所需的连续无文字工具步数（下限 `1`） |
-| `whipOnToolOnlyStep` | `boolean` | `true` | 是否启用步级催促（关闭后仅保留收尾拦截） |
+| `maxConsecutiveWhacks` | `number` | `3` | 主模型未开口前的连续催促熔断上限（下限 `1`）；出现实质正文即清零 |
+| `cooldownMs` | `number` | `30000` | 步级与死循环催促最小间隔毫秒数（**不阻塞 `agent/turn-stopping` 收尾把关**） |
+| `silentStepsBeforeWhip` | `number` | `2` | 触发步级催促所需的连续沉默工具步数（下限 `1`） |
+| `silentMsBeforeWhip` | `number` | `60000` | 沉默耗时阈值（毫秒，慢工具完成后即使未达步数也触发；`0` 关闭） |
+| `whipOnToolOnlyStep` | `boolean` | `true` | 是否启用步级沉默催促（关闭后仍保留收尾把关与死循环检测） |
+| `ignoreFillerText` | `boolean` | `true` | 伴随工具调用的短口水过渡话（如“让我看看”“Let me check”）不重置沉默计数 |
+| `doomLoopThreshold` | `number` | `3` | 连续相同参数工具调用或连续工具报错的打断阈值（`0` 关闭） |
+| `verifyOnToolError` | `boolean` | `true` | 末次工具仍为未解决报错时，在 `turn-stopping` 运行 PASS 收尾验收（异常 fail-open） |
+| `watchSubagents` | `boolean` | `false` | 可选子代理死循环看门狗（仅打断子代理死循环促其回报父 Agent，绝不催其对用户说话） |
 | `maxNudgeChars` | `number` | `140` | 清洗后催促文案的最大截断长度（下限 `10`） |
-| `fallbackStep` | `string` | 内置中文文案 | 步级监督调用失败/超时/空回复时的静态回退文案 |
-| `fallbackTurn` | `string` | 内置中文文案 | 收尾拦截调用失败/超时/空回复时的静态回退文案 |
+| `fallbackStep` | `string` | 内置双语文案 | 步级监督失败时的静态回退文案（未修改时按语言自动切换中/英） |
+| `fallbackTurn` | `string` | 内置双语文案 | 静默收尾监督失败时的静态回退文案（未修改时按语言自动切换中/英） |
+| `fallbackDoomLoop` | `string` | 内置双语文案 | 死循环打断监督失败时的静态回退文案（未修改时按语言自动切换中/英） |
 
 ---
 
 ## 安全阀
 
-插件围绕“**绝不干扰主任务、绝不失控刷屏、绝不跨轮串扰**”设计了 6 道保护机制：
+插件围绕“**绝不干扰主任务、绝不失控刷屏、绝不跨轮串扰、绝不泄露凭据**”设计了 6 道保护机制：
 
-- **双层频次与并发限制**：单轮总上限 `maxWhacksPerTurn`（默认 `12`）+ 连续无效熔断 `maxConsecutiveWhacks`（默认 `3`，开口即重置）；步级触发受 `cooldownMs` 冷却约束；单会话同时最多仅允许 1 个在途监督请求（`inflight`）。
-- **防跨轮竞态与完整取消链路**：每轮维护独立 `AbortController`，结合 `timeoutMs`、外部 `signal`（含 `agent/turn-stopping` hook 的取消信号）、主模型提前开口、中途用户插话及插件 `dispose`；`turn/end`、收尾取消或切轮时立即中止在途请求，并在 `agent.steer()` 前再次校验状态归属与轮次号，杜绝旧轮催促注入新轮。
-- **会话销毁内存回收**：监听 `agent/disposed`，及时中止在途请求并从内部 `states` Map 删除该会话，长驻运行零泄漏。
-- **会话精准隔离**：自动忽略 `origin === "subagent"`、`origin === "side"` 以及 `delegationDepth > 0` 的派生会话。
-- **故障静默降级**：监督模型遇到 `UNSUPPORTED_REASONING_EFFORT` 时自动去掉 `reasoningEffort` 重试一次；其余错误、超时或空输出永不向上抛错，自动回退内置静态中文催促文案。
-- **设置页热改与零依赖**：全部配置字段均声明 `.volatile()` 支持 DSH 设置页实时热改（`enabled: false` 即时停用）；零运行时外部依赖（`@deepseek-ai/schemastery` 仅为可选宿主 peer）。
+- **双层频次与并发限制**：单轮总上限 `maxWhacksPerTurn`（`12`）+ 连续无效熔断 `maxConsecutiveWhacks`（`3`，实质开口即清零）；步级与死循环受 `cooldownMs` 冷却约束；单会话单并发 `inflight`。
+- **防跨轮竞态与完整取消链路**：每轮维护独立 `AbortController`，结合 `timeoutMs`、外部 `signal`（含 `agent/turn-stopping` hook 取消信号）、主模型提前开口、中途用户插话及插件 `dispose`；注入前二次校验会话状态归属、轮次号与 epoch，杜绝跨轮串扰。
+- **提示词防注入与凭据脱敏**：工具名、参数目标、报错摘要与用户目标均剥离换行/控制符/反引号并截断，自动脱敏 `Bearer`、`sk-*`、`ghp_*`、`API_KEY=*` 等常见密钥模式。
+- **精准会话隔离与 Fail-open 验收**：默认跳过 `subagent` 与 `side` 会话；即使开启 `watchSubagents`，`side` 会话仍严格忽略，且子代理绝不触发面向用户的沉默催促；报错收尾验收门禁在监督模型异常时严格 fail-open 放行。
+- **会话销毁零泄漏与故障静默降级**：监听 `agent/disposed` 清理状态与待消费目标；遇 `UNSUPPORTED_REASONING_EFFORT` 自动去掉后重试一次；超时或异常静默降级静态文案。
+- **全字段热更新与零运行时依赖**：26 项配置均声明 `.volatile()` 支持 DSH 设置页实时生效，核心仅单文件纯 ESM，零运行时外部依赖。
 
 ---
 
@@ -259,19 +300,17 @@ npm test
 # 或直接执行：node --test test/index.test.mjs
 ```
 
-20 项单元测试全面覆盖：
-- 模块导出契约（`name` / `inject` / `DEFAULTS` / `buildConfigSchema`）
-- 连续两步 tool-only 触发步级催促、文本清洗、`notice` 结构与通用系统提示词
-- 出现可见 `text` 后重置 `silentStreak` 与 `consecutiveWhacks`（长回合持续有效）
-- 顽固沉默达到 `maxConsecutiveWhacks` 后自动熔断
-- `agent/turn-stopping` 收尾拦截（无文字拦截 / 已有文字放行）
-- `maxWhacksPerTurn` 单轮总硬上限
-- `cooldownMs` 步级冷却生效且不阻塞 `agent/turn-stopping`
-- `turn/end`、切轮 `turn/start` 与在途期间主模型开口的取消及防跨轮注入校验
-- `agent/disposed` 中止在途调用并释放 `states` 状态
-- 中途人类 `user/message` steer 重置配额且忽略非用户 notice
-- `tool/ptc-dispatch-start` 真实子工具名采集与工具名去换行截断防注入
-- 忽略 `subagent` / `side` 会话、监督流报错与抛异常静态回退、外部 `signal` 中止拒绝注入
+**40 项单元测试**全面覆盖：
+- 模块导出契约、`buildConfigSchema`（含 `z.union` / `z.const` 枚举与全字段 `.volatile()`）
+- 步级沉默触发、长回合开口清零、连续无效熔断、`maxWhacksPerTurn` 硬上限、`cooldownMs` 冷却边界
+- `agent/turn-stopping` 静默收尾拦截、取消信号竞态、`turn/end` / 切轮 / 提前开口 / `agent/disposed` 清理
+- 中途人类 `user/message` steer 配额刷新、`user/message` 先于 `turn/start` 的意图捕获
+- 中英双语自动匹配与手动覆盖、上下文现场快照与敏感凭据自动脱敏、上一次催促记忆防重复
+- 5 种人设预设与 `customSystemPrompt`、0-token 一级梯度提醒（`tieredEscalation`）
+- 慢工具耗时触发（`silentMsBeforeWhip`）、反口水敷衍话检测（`ignoreFillerText`）
+- 死循环打断（相同参数重复调用 + 连续 `tool/result` 报错）、`tool/ptc-dispatch-start` & `tool/code-dispatch-start` 识别
+- `verifyOnToolError` 收尾验收（假完工拦截 / `PASS` 放行 / 异常 fail-open / 报错已修复跳过）
+- 可选子代理死循环看门狗（`watchSubagents`）与 `side` 会话严格隔离、回合依从率汇总日志、`UNSUPPORTED_REASONING_EFFORT` 自动重试
 
 <details>
 <summary><strong>项目目录结构</strong></summary>
@@ -281,8 +320,8 @@ dsh-whip-supervisor/
 ├── index.js              # Host-only 插件核心实现（纯 ESM，零运行时依赖）
 ├── cordis.patch.yml      # Bundle 默认配置补丁
 ├── locale/               # DSH 插件商店中英文元信息（zh.json / en.json）
-├── test/index.test.mjs   # 20 项 Node 原生单元测试
-├── docs/                 # GitHub Pages 项目展示主页
+├── test/index.test.mjs   # 40 项 Node 原生单元测试
+├── docs/                 # GitHub Pages 项目展示主页与交互式配置器
 ├── assets/               # 图标与 README 双主题预览图
 └── icon.svg              # 插件矢量图标
 ```
@@ -302,5 +341,5 @@ dsh-whip-supervisor/
 
 <p align="center">
   <br />
-  <sub>如果它替你抽醒了闷头干活的主模型，欢迎点个 ⭐ Star 支持一下。</sub>
+  <sub>如果它替你抽醒了闷头干活或陷入死循环的主模型，欢迎点个 ⭐ Star 支持一下。</sub>
 </p>

@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.3.0 — 2026-12-24
+
+Evolves `dsh-whip-supervisor` from a single-dimension silence nudger into a lightweight, zero-dependency **runtime behavioral supervisor** while keeping full backward compatibility with v0.2 configurations.
+
+### Multi-Dimensional Behavioral Supervision
+- **Doom-loop / thrashing detector (`doomLoopThreshold`, default `3`)**: interrupts repeated identical tool calls (even when the model emits text between retries) and consecutive `tool/result` errors, passing sanitized error excerpts so the supervisor directs the model to stop looping, explain the blocker, and pivot strategy.
+- **Anti-filler hollow text detection (`ignoreFillerText`, default `true`)**: prevents short transitional filler phrases paired with tool calls (e.g. `"让我看看"`, `"好的，我再查一下"`, `"Let me check."`) from falsely resetting `silentStreak` and `consecutiveWhacks`.
+- **PASS-capable turn-end error verification gate (`verifyOnToolError`, default `true`)**: when a turn attempts to close with an unresolved `tool/result` error, asks the supervisor whether the final reply honestly reported the failure (`PASS`) or falsely claimed completion; strictly fail-open on supervisor timeout/error.
+- **Elapsed silence dual trigger (`silentMsBeforeWhip`, default `60000`)**: triggers step-level nudges once elapsed silence crosses the time threshold after a slow tool completes, even before `silentStepsBeforeWhip` is reached.
+- **Optional subagent doom-loop watchdog (`watchSubagents`, default `false`)**: watches subagent sessions exclusively for tool loops (never triggers user-facing silence nudges) and tells stuck subagents to report findings and blockers back to the parent agent; `side` sessions remain strictly ignored.
+
+### Context-Aware Prompts, Bilingual Support & Personas
+- **Context-aware field snapshots (`contextAware`, default `true`)**: feeds sanitized user intent (`userGoal`, including `user/message` emitted before `turn/start`), recent tool targets with automatic secret redaction (`Bearer`, `sk-`, `ghp_`, `API_KEY=...`), tool error excerpts, and previous notice memory with automatic escalation cues.
+- **Code/PTC dispatch unification**: recognizes both `tool/ptc-dispatch-start` and `tool/code-dispatch-start`, stripping bare `run_code` wrappers when real sub-tools arrive.
+- **Automatic zh/en language matching (`language`: `'auto' | 'zh' | 'en'`)**: detects prompt language and matches system prompt, user snapshot, `notice` summary, and default static fallbacks accordingly.
+- **Persona presets & custom system prompt (`persona`: `'whip' | 'pm' | 'gentle' | 'strict' | 'custom'`, `customSystemPrompt`)**: selectable natively via Schemastery `z.union` dropdowns in DSH Settings UI.
+- **Optional 0-token tier-1 escalation (`tieredEscalation`, default `false`)**: serves the 1st consecutive step nudge from a fast 0-token context-aware local template before escalating to the supervisor LLM on subsequent nudges.
+- **Turn compliance telemetry**: logs per-turn compliance rate and intervention breakdown on `turn/end` whenever whips occurred.
+- **Tests**: expanded the native Node unit test suite from 25 to **40 tests** covering all new detectors, gates, personas, language matching, secret redaction, and Schemastery union enums.
+
 ## 0.2.1 — 2026-12-21
 
 - **Hook cancellation wired into in-flight step whips**: `agent/turn-stopping` now forwards its hook `signal` into `st.inflightAbort` / `st.turnAbort` and races `await st.inflight` against `signal` abort, verifying `signal.aborted` before continuing so cancelling during turn-stopping can never leak a stale `agent.steer()` into a new turn.

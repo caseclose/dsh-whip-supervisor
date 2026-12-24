@@ -1,7 +1,7 @@
 {
   "name": "dsh-whip-supervisor",
-  "version": "0.2.1",
-  "description": "A DeepSeek Harness host-only plugin: a separate supervisor model nudges the main model into writing user-visible text when it would only think and call tools.",
+  "version": "0.3.0",
+  "description": "A DeepSeek Harness host-only runtime supervisor: context-aware bilingual nudges for silent tool loops, anti-filler detection, doom-loop interruption, and turn-end error verification via a separate supervisor model.",
   "license": "MIT",
   "author": "caseclose",
   "keywords": [
@@ -10,7 +10,10 @@
     "cordis",
     "plugin",
     "supervisor",
-    "nudge"
+    "nudge",
+    "doom-loop",
+    "guardrail",
+    "verification"
   ],
   "repository": {
     "type": "git",

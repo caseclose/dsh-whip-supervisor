@@ -3,14 +3,14 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>dsh-whip-supervisor — DeepSeek Harness 监工鞭策插件</title>
-  <meta name="description" content="Host-only DeepSeek Harness plugin: a separate supervisor model nudges the main model into writing user-visible text when it only thinks and calls tools." />
+  <title>dsh-whip-supervisor — DeepSeek Harness 运行时行为监工插件</title>
+  <meta name="description" content="Zero-dependency host-only DeepSeek Harness runtime supervisor: context-aware bilingual nudges for silent tool loops, anti-filler detection, doom-loop interruption, and PASS-capable turn-end error verification." />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
   <meta property="og:title" content="dsh-whip-supervisor" />
-  <meta property="og:description" content="主模型只顾闷头调工具不说话？让另一个独立模型通过 notice 把它抽醒开口汇报。" />
+  <meta property="og:description" content="主模型沉默调工具、原地死循环、带报错草率收尾？让独立监工模型结合上下文现场纠偏。" />
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://caseclose.github.io/dsh-whip-supervisor/" />
-  <link rel="stylesheet" href="./style.css?v=20261217a" />
+  <link rel="stylesheet" href="./style.css?v=20261224a" />
   <script>
     (function () {
       var saved = localStorage.getItem('dsh-whip-theme');
@@ -52,11 +52,11 @@
           <img src="./icon.svg" alt="dsh-whip-supervisor icon" />
         </div>
         <div>
-          <span class="hero-eyebrow"><span class="dot"></span><span data-i18n="eyebrow">Host-only DeepSeek Harness 插件 · v0.2.1</span></span>
+          <span class="hero-eyebrow"><span class="dot"></span><span data-i18n="eyebrow">Host-only DeepSeek Harness 插件 · v0.3.0</span></span>
         </div>
-        <h1 data-i18n-html="heroTitle">主模型只顾闷头干活？<br /><span class="accent">让监工模型抽它开口说话</span></h1>
+        <h1 data-i18n-html="heroTitle">沉默调工具、死循环、假完工？<br /><span class="accent">让独立监工模型现场纠偏</span></h1>
         <p class="hero-sub" data-i18n-html="heroSub">
-          当主模型连续多步只思考、调工具，却不写任何用户可见文字时，独立监督模型会结合现场工具名（含 PTC 真实子工具）现写一句中文催促，通过 <code>agent.steer()</code> 作为 <code>notice</code> 注入上下文——支持设置页 GUI 配置、零运行时依赖、永不跨轮串扰。
+          零依赖 Host-only 运行时行为监工：结合上下文现场快照（脱敏用户目标、工具路径/报错与历史催促记忆）与中英双语自动匹配，在主模型沉默/敷衍水话、陷入重复报错死循环或带着未解决报错草率收尾时，通过 <code>agent.steer()</code> 注入精准 <code>notice</code>——5 种人设预设、0-token 一级梯度提醒、全字段 <code>.volatile()</code> 设置页热改。
         </p>
         <div class="hero-cta">
           <a class="btn btn-primary" href="#install" data-i18n="ctaInstall">立即安装插件</a>
@@ -66,15 +66,15 @@
             <span class="star-count" data-star-count hidden></span>
           </a>
           <a class="btn btn-secondary" href="#builder" data-i18n="ctaBuilder">可视化生成配置</a>
-          <a class="btn btn-secondary" href="https://www.npmjs.com/package/dsh-whip-supervisor" target="_blank" rel="noreferrer">npm · v0.2.1 ↗</a>
+          <a class="btn btn-secondary" href="https://www.npmjs.com/package/dsh-whip-supervisor" target="_blank" rel="noreferrer">npm · v0.3.0 ↗</a>
         </div>
         <div class="meta-pills">
           <span class="meta-pill">DSH ^0.3.0-rc.2</span>
           <span class="meta-pill">Node &gt;=20</span>
           <span class="meta-pill">0 runtime deps</span>
-          <span class="meta-pill">20/20 unit tests</span>
-          <span class="meta-pill">Settings GUI Schema</span>
-          <span class="meta-pill">MIT License</span>
+          <span class="meta-pill">40/40 unit tests</span>
+          <span class="meta-pill">Bilingual Auto zh/en</span>
+          <span class="meta-pill">5 Personas + Watchdog</span>
         </div>
       </div>
     </section>
@@ -83,16 +83,18 @@
       <div class="container">
         <div class="section-head">
           <div class="section-kicker" data-i18n="simKicker">Interactive Demo</div>
-          <h2 data-i18n="simTitle">现场看监工怎么抽醒主模型</h2>
-          <p data-i18n-html="simSub">切换真实触发场景或关掉插件做对照，实时观察 <code>silentStreak</code>、连续熔断与 <code>notice</code> 注入。</p>
+          <h2 data-i18n="simTitle">现场看监工怎么管住主模型</h2>
+          <p data-i18n-html="simSub">切换沉默/反水话、死循环打断、报错收尾验收与对照组，实时观察 <code>silentStreak</code>、连续熔断与上下文 <code>notice</code> 注入。</p>
         </div>
 
         <div class="sim-card">
           <div class="sim-toolbar">
             <div class="sim-tabs" role="tablist">
-              <button class="sim-tab active" data-scene="step" type="button" data-i18n="tabStep">① 步级触发（连续 2 步沉默）</button>
-              <button class="sim-tab" data-scene="turn" type="button" data-i18n="tabTurn">② 收尾拦截（turn-stopping）</button>
-              <button class="sim-tab" data-scene="fallback" type="button" data-i18n="tabFallback">③ 监督异常静态兜底</button>
+              <button class="sim-tab active" data-scene="step" type="button" data-i18n="tabStep">① 沉默 + 反水话</button>
+              <button class="sim-tab" data-scene="doom" type="button" data-i18n="tabDoom">② 死循环打断</button>
+              <button class="sim-tab" data-scene="verify" type="button" data-i18n="tabVerify">③ 报错收尾验收</button>
+              <button class="sim-tab" data-scene="turn" type="button" data-i18n="tabTurn">④ 静默收尾拦截</button>
+              <button class="sim-tab" data-scene="fallback" type="button" data-i18n="tabFallback">⑤ 异常静态兜底</button>
               <button class="sim-tab" data-scene="off" type="button" data-i18n="tabOff">对照组：无插件</button>
             </div>
             <div class="sim-controls">
@@ -135,31 +137,31 @@
       <div class="container">
         <div class="section-head">
           <div class="section-kicker" data-i18n="flowKicker">How It Works</div>
-          <h2 data-i18n="flowTitle">紧凑四步流水线，不绕弯子</h2>
-          <p data-i18n="flowSub">点击任意阶段查看底层实现细节、清洗规则与真实注入载荷。</p>
+          <h2 data-i18n="flowTitle">紧凑四步流水线，多维精准把关</h2>
+          <p data-i18n="flowSub">点击任意阶段查看底层实现细节、脱敏清洗规则与多维触发机制。</p>
         </div>
 
         <div class="pipeline-shell">
           <div class="pipeline-grid" id="pipeGrid">
             <div class="pipe-card active" data-step="0" tabindex="0">
-              <div class="pipe-top"><span class="pipe-num">01</span><span class="pipe-title" data-i18n="p1Title">监听与过滤</span></div>
-              <div class="pipe-desc" data-i18n-html="p1Desc">订阅 <code>session/event</code>、<code>agent/turn-stopping</code> 与 <code>agent/disposed</code>，仅追踪主会话。</div>
-              <div class="pipe-pill" data-i18n="p1Pill">跳过 subagent / side / depth &gt; 0</div>
+              <div class="pipe-top"><span class="pipe-num">01</span><span class="pipe-title" data-i18n="p1Title">监听与现场采集</span></div>
+              <div class="pipe-desc" data-i18n-html="p1Desc">追踪 <code>session/event</code>（含 PTC/Code 子工具与 <code>tool/result</code>）、<code>turn-stopping</code> 与 <code>disposed</code>。</div>
+              <div class="pipe-pill" data-i18n="p1Pill">主会话全监控 · 子代理可选看门狗</div>
             </div>
             <div class="pipe-card" data-step="1" tabindex="0">
-              <div class="pipe-top"><span class="pipe-num">02</span><span class="pipe-title" data-i18n="p2Title">双触发判定</span></div>
-              <div class="pipe-desc" data-i18n-html="p2Desc"><strong>步级</strong>：连续 ≥2 步无正文且过 30s 冷却；<strong>收尾</strong>：结束前无正文即拦截（不受步级冷却）。</div>
-              <div class="pipe-pill" data-i18n="p2Pill">开口清零连续计数 · 插话重置配额</div>
+              <div class="pipe-top"><span class="pipe-num">02</span><span class="pipe-title" data-i18n="p2Title">多维触发判定</span></div>
+              <div class="pipe-desc" data-i18n-html="p2Desc"><strong>步数+耗时</strong>沉默、反口水话、<strong>死循环</strong>重复失败，以及收尾<strong>静默/报错验收</strong>。</div>
+              <div class="pipe-pill" data-i18n="p2Pill">实质开口清零 · 插话重置配额</div>
             </div>
             <div class="pipe-card amber" data-step="2" tabindex="0">
-              <div class="pipe-top"><span class="pipe-num">03</span><span class="pipe-title" data-i18n="p3Title">独立监督与清洗</span></div>
-              <div class="pipe-desc" data-i18n-html="p3Desc">调 <code>ctx.llm.stream()</code> 传入清洗后工具名（含 PTC 子工具）现写催促；压单行 ≤140 字。</div>
-              <div class="pipe-pill amber" data-i18n="p3Pill">超时 / 异常 → 静态文案兜底</div>
+              <div class="pipe-top"><span class="pipe-num">03</span><span class="pipe-title" data-i18n="p3Title">上下文监督与脱敏</span></div>
+              <div class="pipe-desc" data-i18n-html="p3Desc">自动匹配中英文与 5 种人设，注入脱敏目标/报错与历史催促；可选 0-token 一级提醒。</div>
+              <div class="pipe-pill amber" data-i18n="p3Pill">自动脱敏凭据 · 异常静默兜底</div>
             </div>
             <div class="pipe-card" data-step="3" tabindex="0">
-              <div class="pipe-top"><span class="pipe-num">04</span><span class="pipe-title" data-i18n="p4Title">安全注入开口</span></div>
-              <div class="pipe-desc" data-i18n-html="p4Desc">校验同轮未中止后由 <code>agent.steer()</code> 写入 <code>form: "notice"</code>，不伪造用户气泡。</div>
-              <div class="pipe-pill green" data-i18n="p4Pill">主模型下一步开口汇报</div>
+              <div class="pipe-top"><span class="pipe-num">04</span><span class="pipe-title" data-i18n="p4Title">防竞态注入与统计</span></div>
+              <div class="pipe-desc" data-i18n-html="p4Desc">复核同轮有效后由 <code>agent.steer()</code> 写入 <code>form: "notice"</code>，回合结束输出依从率。</div>
+              <div class="pipe-pill green" data-i18n="p4Pill">主模型开口汇报或跳出死循环</div>
             </div>
           </div>
           <div class="pipe-detail" id="pipeDetail"></div>
@@ -172,7 +174,7 @@
         <div class="section-head">
           <div class="section-kicker" data-i18n="installKicker">Quick Install</div>
           <h2 data-i18n="installTitle">一行命令装进 DeepSeek Harness</h2>
-          <p data-i18n="installSub">支持 npm、GitHub 或本地检出；安装后可在设置页表单直接调整监督模型，开启 HMR 无需重启。</p>
+          <p data-i18n="installSub">支持 npm、GitHub 或本地检出；安装后可在设置页下拉表单直接选人设、语言与监督模型，开启 HMR 无需重启。</p>
         </div>
 
         <div class="install-card">
@@ -188,7 +190,7 @@
             </div>
             <div class="install-note">
               <span data-i18n-html="installReq1"><strong>环境要求</strong>：DSH <code>^0.3.0-rc.2</code> · Node.js <code>&gt;=20</code></span>
-              <span data-i18n-html="installReq2"><strong>默认路由</strong>：<code>deepseek-account / deepseek-flash</code>（未登录可在设置页或 YAML 改任意 provider）</span>
+              <span data-i18n-html="installReq2"><strong>默认路由</strong>：<code>deepseek-account / deepseek-flash</code>（支持自动双语与任意已注册 provider）</span>
             </div>
           </div>
         </div>
@@ -200,15 +202,16 @@
         <div class="section-head">
           <div class="section-kicker" data-i18n="builderKicker">YAML Generator</div>
           <h2 data-i18n="builderTitle">可视化配置生成器</h2>
-          <p data-i18n-html="builderSub">挑选预设或自由调整参数，一键复制粘贴到 profile 的 <code>cordis.patch.yml</code>（或直接在 DSH 插件设置页表单填写）。</p>
+          <p data-i18n-html="builderSub">挑选预设或自由调整人设、语言与各项护栏阈值，一键复制粘贴到 profile 的 <code>cordis.patch.yml</code>（或在 DSH 插件设置页表单直接热改）。</p>
         </div>
 
         <div class="builder-grid">
           <div class="builder-panel">
             <div class="preset-bar">
               <button class="preset-btn active" data-preset="default" type="button" data-i18n="presetDefault">标准默认</button>
+              <button class="preset-btn" data-preset="pmTiered" type="button" data-i18n="presetPmTiered">PM 省钱梯度</button>
               <button class="preset-btn" data-preset="gentle" type="button" data-i18n="presetGentle">温和提醒</button>
-              <button class="preset-btn" data-preset="turnOnly" type="button" data-i18n="presetTurnOnly">仅收尾兜底</button>
+              <button class="preset-btn" data-preset="turnOnly" type="button" data-i18n="presetTurnOnly">仅收尾与死循环</button>
               <button class="preset-btn" data-preset="gateway" type="button" data-i18n="presetGateway">自定义网关</button>
             </div>
 
@@ -222,6 +225,24 @@
                 <input id="cfgModel" type="text" value="deepseek-flash" />
               </div>
               <div class="field">
+                <label for="cfgLanguage">language</label>
+                <select id="cfgLanguage">
+                  <option value="auto" selected>auto (zh / en)</option>
+                  <option value="zh">zh</option>
+                  <option value="en">en</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="cfgPersona">persona</label>
+                <select id="cfgPersona">
+                  <option value="whip" selected>whip</option>
+                  <option value="pm">pm</option>
+                  <option value="gentle">gentle</option>
+                  <option value="strict">strict</option>
+                  <option value="custom">custom</option>
+                </select>
+              </div>
+              <div class="field">
                 <label for="cfgEffort">reasoningEffort</label>
                 <input id="cfgEffort" type="text" value="off" placeholder="off / low / (empty)" />
               </div>
@@ -232,6 +253,14 @@
               <div class="field">
                 <label for="cfgSilent">silentStepsBeforeWhip <span class="val" id="vSilent">2</span></label>
                 <input id="cfgSilent" type="range" min="1" max="6" step="1" value="2" />
+              </div>
+              <div class="field">
+                <label for="cfgSilentMs">silentMsBeforeWhip <span class="val" id="vSilentMs">60000</span></label>
+                <input id="cfgSilentMs" type="range" min="0" max="180000" step="15000" value="60000" />
+              </div>
+              <div class="field">
+                <label for="cfgDoom">doomLoopThreshold <span class="val" id="vDoom">3</span></label>
+                <input id="cfgDoom" type="range" min="0" max="6" step="1" value="3" />
               </div>
               <div class="field">
                 <label for="cfgMaxWhacks">maxWhacksPerTurn <span class="val" id="vMaxWhacks">12</span></label>
@@ -249,10 +278,40 @@
                 <label for="cfgTimeout">timeoutMs <span class="val" id="vTimeout">15000</span></label>
                 <input id="cfgTimeout" type="range" min="5000" max="30000" step="1000" value="15000" />
               </div>
-              <div class="field full">
+              <div class="field">
                 <label class="toggle-row">
-                  <span data-i18n="lblStepToggle">启用步级催促（whipOnToolOnlyStep）</span>
+                  <span data-i18n="lblStepToggle">步级沉默催促</span>
                   <input id="cfgStepWhip" type="checkbox" checked />
+                </label>
+              </div>
+              <div class="field">
+                <label class="toggle-row">
+                  <span data-i18n="lblContext">上下文现场快照</span>
+                  <input id="cfgContext" type="checkbox" checked />
+                </label>
+              </div>
+              <div class="field">
+                <label class="toggle-row">
+                  <span data-i18n="lblFiller">反敷衍水话检测</span>
+                  <input id="cfgFiller" type="checkbox" checked />
+                </label>
+              </div>
+              <div class="field">
+                <label class="toggle-row">
+                  <span data-i18n="lblVerify">报错收尾 PASS 验收</span>
+                  <input id="cfgVerify" type="checkbox" checked />
+                </label>
+              </div>
+              <div class="field">
+                <label class="toggle-row">
+                  <span data-i18n="lblTiered">0-token 一级本地提醒</span>
+                  <input id="cfgTiered" type="checkbox" />
+                </label>
+              </div>
+              <div class="field">
+                <label class="toggle-row">
+                  <span data-i18n="lblSubagent">子代理死循环看门狗</span>
+                  <input id="cfgSubagent" type="checkbox" />
                 </label>
               </div>
             </div>
@@ -274,40 +333,40 @@
       <div class="container">
         <div class="section-head">
           <div class="section-kicker" data-i18n="safetyKicker">Safety Valves</div>
-          <h2 data-i18n="safetyTitle">六道安全阀，绝不抽疯、绝不串轮</h2>
-          <p data-i18n="safetySub">单文件纯 ESM，零运行时依赖，配套 25 项 Node 原生单元测试与 GitHub Actions 持续验证。</p>
+          <h2 data-i18n="safetyTitle">六道安全阀，绝不抽疯、绝不串轮、绝不漏密钥</h2>
+          <p data-i18n="safetySub">单文件纯 ESM，零运行时依赖，配套 40 项 Node 原生单元测试与 GitHub Actions 持续验证。</p>
         </div>
 
         <div class="safety-grid">
           <article class="safety-card">
             <div class="safety-icon">3 / 12</div>
             <h3 data-i18n="sf1T">双层频次与并发限制</h3>
-            <p data-i18n-html="sf1D">连续无效 <code>maxConsecutiveWhacks</code>（3）次熔断、开口即重置；单轮硬上限 <code>12</code>，步级受 <code>cooldownMs</code> 约束，单会话单并发。</p>
+            <p data-i18n-html="sf1D">连续无效 <code>maxConsecutiveWhacks</code>（3）次熔断、实质开口即重置；单轮硬上限 <code>12</code>，步级/死循环受 <code>cooldownMs</code> 约束，单会话单并发。</p>
           </article>
           <article class="safety-card">
             <div class="safety-icon">⊘</div>
-            <h3 data-i18n="sf2T">自动隔离派生会话</h3>
-            <p data-i18n-html="sf2D">跳过 <code>subagent</code>、<code>side</code> 及 <code>delegationDepth &gt; 0</code> 会话，只服务面向用户的主对话。</p>
+            <h3 data-i18n="sf2T">严格隔离与 Fail-open 验收</h3>
+            <p data-i18n-html="sf2D">始终跳过 <code>side</code> 会话，默认跳过 <code>subagent</code>（开启看门狗时仅打断工具死循环）；报错验收门禁遇故障严格 fail-open。</p>
           </article>
           <article class="safety-card">
             <div class="safety-icon">⏱</div>
             <h3 data-i18n="sf3T">独立超时与防跨轮取消</h3>
-            <p data-i18n-html="sf3D">每轮独立 <code>AbortController</code>，<code>turn/end</code> 与切轮即刻中止在途调用并复核轮次，杜绝旧轮催促串入新轮。</p>
+            <p data-i18n-html="sf3D">每轮独立 <code>AbortController</code>，<code>turn/end</code>、收尾取消或切轮即刻中止在途调用并复核轮次与 epoch，杜绝旧轮催促串入新轮。</p>
           </article>
           <article class="safety-card">
-            <div class="safety-icon">↩</div>
-            <h3 data-i18n="sf4T">故障静默回退兜底</h3>
-            <p data-i18n-html="sf4D">监督模型返回 error、抛出异常或输出为空时永不抛错，自动回退内置静态中文文案。</p>
+            <div class="safety-icon">🛡</div>
+            <h3 data-i18n="sf4T">防注入清洗与凭据脱敏</h3>
+            <p data-i18n-html="sf4D">送入监督模型的工具目标与报错摘要自动剥离换行并脱敏 <code>Bearer</code> / <code>sk-*</code> / <code>ghp_*</code> / <code>API_KEY=*</code>，永不外泄敏感信息。</p>
           </article>
           <article class="safety-card">
             <div class="safety-icon">♻</div>
-            <h3 data-i18n="sf5T">会话销毁自动回收</h3>
-            <p data-i18n-html="sf5D">监听 <code>agent/disposed</code> 清理会话状态并中止在途请求，长驻宿主零内存累积。</p>
+            <h3 data-i18n="sf5T">会话销毁零泄漏与兜底</h3>
+            <p data-i18n-html="sf5D">监听 <code>agent/disposed</code> 清理状态与待消费目标；监督报错或超时自动回退匹配当前语言的内置静态文案，永不抛错。</p>
           </article>
           <article class="safety-card">
             <div class="safety-icon">0</div>
-            <h3 data-i18n="sf6T">零侵入关闭与零依赖</h3>
-            <p data-i18n-html="sf6D"><code>enabled: false</code> 时不注册任何监听；导出原生 Settings GUI schema，整个核心仅一个 ESM 文件。</p>
+            <h3 data-i18n="sf6T">全字段热改与零依赖</h3>
+            <p data-i18n-html="sf6D">26 项配置全部支持 <code>.volatile()</code> 设置页实时热改与下拉枚举；整个核心仅一个纯 ESM 文件，零运行时依赖。</p>
           </article>
         </div>
       </div>
@@ -317,7 +376,7 @@
       <div class="container">
         <div class="star-banner">
           <div class="star-banner-copy">
-            <h3 data-i18n="starBannerTitle">替你抽醒了闷头干活的主模型？</h3>
+            <h3 data-i18n="starBannerTitle">替你管住了闷头干活或原地打转的主模型？</h3>
             <p data-i18n="starBannerSub">欢迎去 GitHub 点个 Star，支持后续适配与更多 DeepSeek Harness 效率插件。</p>
           </div>
           <a class="btn btn-star" href="https://github.com/caseclose/dsh-whip-supervisor" target="_blank" rel="noreferrer">
@@ -342,6 +401,6 @@
     </div>
   </footer>
 
-  <script src="./app.js?v=20261217a"></script>
+  <script src="./app.js?v=20261224a"></script>
 </body>
 </html>

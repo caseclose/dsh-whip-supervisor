@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Supervisor Whip",
-    "description": "When the main model only thinks and calls tools without writing user-visible text, a separate supervisor model (default deepseek-account / deepseek-flash, live-configurable in DSH Settings via .volatile() fields or cordis.patch.yml; auto-retries without reasoningEffort if unsupported) writes a one-line Chinese nudge and injects it as a notice via agent.steer(). Step-level triggers fire after 2 silent tool-only steps with a 30s cooldown, while agent/turn-stopping catches silent endings without waiting on the step cooldown; caps at 3 consecutive silent nudges (reset once the model speaks) and 12 per turn, resets quota on mid-turn user steers, reads PTC sub-tool names, falls back to static text on failure, and skips subagent/side sessions."
+    "description": "Zero-dependency host-only DeepSeek Harness runtime supervisor: an independent supervisor model uses context-aware snapshots (user goal, redacted tool targets/errors, previous notice memory) with automatic zh/en language matching to steer silent or hollow-filler tool loops, elapsed silence, repeated failing doom-loops, and unresolved tool-error turn endings (PASS-capable verification gate). Includes 5 persona presets + custom prompt, optional 0-token tier-1 escalation, optional subagent doom-loop watchdog, live .volatile() Settings UI forms, and strict per-turn anti-race cancellation."
   }
 }
