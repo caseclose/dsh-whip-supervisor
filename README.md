@@ -9,9 +9,9 @@
   </p>
   <p>
     <a href="https://www.npmjs.com/package/dsh-whip-supervisor"><img src="https://img.shields.io/npm/v/dsh-whip-supervisor?style=flat-square&amp;logo=npm&amp;logoColor=white&amp;label=npm&amp;labelColor=18181B&amp;color=3A50F2" alt="npm version" /></a>
-    <a href="https://www.npmjs.com/package/dsh-whip-supervisor"><img src="https://img.shields.io/badge/downloads-1.4k%2B-5C78FF?style=flat-square&amp;labelColor=18181B" alt="1.4k+ downloads" /></a>
+    <a href="https://www.npmjs.com/package/dsh-whip-supervisor"><img src="https://img.shields.io/badge/downloads-1.6k%2B-5C78FF?style=flat-square&amp;labelColor=18181B" alt="1.6k+ downloads" /></a>
     <a href="https://github.com/caseclose/dsh-whip-supervisor/actions/workflows/test.yml"><img src="https://img.shields.io/github/actions/workflow/status/caseclose/dsh-whip-supervisor/test.yml?style=flat-square&amp;logo=githubactions&amp;logoColor=white&amp;label=tests&amp;labelColor=18181B" alt="CI tests" /></a>
-    <img src="https://img.shields.io/badge/DSH-%5E0.3.0--rc.2-3A50F2?style=flat-square&amp;labelColor=18181B" alt="DSH ^0.3.0-rc.2" />
+    <img src="https://img.shields.io/badge/DSH-0.3%20%7C%200.4-3A50F2?style=flat-square&amp;labelColor=18181B" alt="DSH 0.3 | 0.4" />
     <img src="https://img.shields.io/badge/Node-%3E%3D20-16A34A?style=flat-square&amp;logo=node.js&amp;logoColor=white&amp;labelColor=18181B" alt="Node >=20" />
     <img src="https://img.shields.io/badge/deps-0-16A34A?style=flat-square&amp;labelColor=18181B" alt="Zero dependencies" />
     <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-F59E0B?style=flat-square&amp;labelColor=18181B" alt="MIT license" /></a>
@@ -43,7 +43,7 @@
 
 ## 为什么需要它
 
-| 常见痛点 | `dsh-whip-supervisor`（`v0.3.0`）的解法 |
+| 常见痛点 | `dsh-whip-supervisor`（`v0.3.1`）的解法 |
 | :--- | :--- |
 | **长时间“深度求索中…”或单步慢命令干等**<br />连续调工具不写字，或一步 `bash` 跑超过一分钟没反馈 | **步数 + 耗时双维度监测**：连续 2 步无实质正文 **或** 沉默时长超过 `silentMsBeforeWhip`（默认 60s），自动注入现场催促（步级冷却 30s） |
 | **“假开口”敷衍绕过监工**<br />主模型每步吐一句“让我看看 / Let me check”就骗过检测 | **反水话检测（`ignoreFillerText`）**：识别与工具调用伴生的短口水过渡语，不重置沉默计数，并明确告诉监工它在敷衍 |
@@ -128,7 +128,7 @@ plugin_manager({ action: "install_bundle", target: "/path/to/dsh-whip-supervisor
 
 ### 前置条件
 
-- **DeepSeek Harness**：`0.3.0-rc.2` 或兼容的 `0.3.x`（已通过 `engines.dsh` 声明），Node.js `>=20`。
+- **DeepSeek Harness**：`>=0.3.0-rc.2 <0.5.0-0`（已完整适配并验证 `0.4.0-rc.1` Session V4 与 `0.3.x`），Node.js `>=20`。
 - **可用监督模型**：插件默认路由为 `provider: deepseek-account`、`model: deepseek-flash`、`reasoningEffort: off`。如果你未登录 DeepSeek 账号，可在 **DSH 设置页表单** 或 `cordis.patch.yml` 中改为任意已注册的 LLM provider / model；未配置或调用失败时自动降级到对应语言的静态回退文案，绝不抛错。
 
 ---
@@ -300,7 +300,7 @@ npm test
 # 或直接执行：node --test test/index.test.mjs
 ```
 
-**40 项单元测试**全面覆盖：
+**46 项单元测试**全面覆盖：
 - 模块导出契约、`buildConfigSchema`（含 `z.union` / `z.const` 枚举与全字段 `.volatile()`）
 - 步级沉默触发、长回合开口清零、连续无效熔断、`maxWhacksPerTurn` 硬上限、`cooldownMs` 冷却边界
 - `agent/turn-stopping` 静默收尾拦截、取消信号竞态、`turn/end` / 切轮 / 提前开口 / `agent/disposed` 清理
@@ -308,7 +308,8 @@ npm test
 - 中英双语自动匹配与手动覆盖、上下文现场快照与敏感凭据自动脱敏、上一次催促记忆防重复
 - 5 种人设预设与 `customSystemPrompt`、0-token 一级梯度提醒（`tieredEscalation`）
 - 慢工具耗时触发（`silentMsBeforeWhip`）、反口水敷衍话检测（`ignoreFillerText`）
-- 死循环打断（相同参数重复调用 + 连续 `tool/result` 报错）、`tool/ptc-dispatch-start` & `tool/code-dispatch-start` 识别
+- 死循环打断（相同参数重复调用 + 连续 `tool/result` 报错）、`tool/ptc-dispatch-start` & `tool/code-dispatch-start` & `tool/ptc-dispatch` 完整识别
+- DSH `0.4.0-rc.1` 专项：`agent/paused` / `agent/resumed` 审批暂停冻结计时、`assistant/message` `interrupted: true` 忽略、PTC 内层报错防外层 `run_code` 掩盖、记账/等待轮询工具（`todo_write` / `wait_agent` / `job_output` 等）豁免、V4 `tool/result` 与 `origin: "rewind"` 会话兼容
 - `verifyOnToolError` 收尾验收（假完工拦截 / `PASS` 放行 / 异常 fail-open / 报错已修复跳过）
 - 可选子代理死循环看门狗（`watchSubagents`）与 `side` 会话严格隔离、回合依从率汇总日志、`UNSUPPORTED_REASONING_EFFORT` 自动重试
 
@@ -320,7 +321,8 @@ dsh-whip-supervisor/
 ├── index.js              # Host-only 插件核心实现（纯 ESM，零运行时依赖）
 ├── cordis.patch.yml      # Bundle 默认配置补丁
 ├── locale/               # DSH 插件商店中英文元信息（zh.json / en.json）
-├── test/index.test.mjs   # 40 项 Node 原生单元测试
+├── test/index.test.mjs   # 46 项 Node 原生单元测试
+├── scripts/              # DSH 版本兼容与插件市场状态巡检脚本
 ├── docs/                 # GitHub Pages 项目展示主页与交互式配置器
 ├── assets/               # 图标与 README 双主题预览图
 └── icon.svg              # 插件矢量图标

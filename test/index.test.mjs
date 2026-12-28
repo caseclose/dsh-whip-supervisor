@@ -39,10 +39,16 @@ function makeHarness({ streamImpl, config = {} } = {}) {
   const emitDisposed = (targetAgent = agent) => {
     for (const h of handlers.get('agent/disposed') ?? []) h({ agent: targetAgent });
   };
+  const emitPaused = (id, targetAgent = agent) => {
+    for (const h of handlers.get('agent/paused') ?? []) h({ agent: targetAgent, id });
+  };
+  const emitResumed = (id, cancelled = false, targetAgent = agent) => {
+    for (const h of handlers.get('agent/resumed') ?? []) h({ agent: targetAgent, id, cancelled });
+  };
   const disposePlugin = () => {
     for (const d of disposes) d();
   };
-  return { ctx, agent, agents, steered, llmCalls, logs, emitSession, emitStopping, emitDisposed, disposePlugin };
+  return { ctx, agent, agents, steered, llmCalls, logs, emitSession, emitStopping, emitDisposed, emitPaused, emitResumed, disposePlugin };
 }
 
 async function* okStream() {
@@ -962,4 +968,201 @@ test('side sessions remain ignored with watchSubagents=true and resolved tool er
   await hResolved.emitStopping(1);
   assert.equal(hResolved.llmCalls.length, 0, 'resolved tool error should not invoke verify gate');
   assert.equal(hResolved.steered.length, 0);
+});
+
+test('DSH 0.4 agent/paused and agent/resumed freeze silentMsBeforeWhip across overlapping pauses', async () => {
+  const h = makeHarness({
+    streamImpl: okStream,
+    config: { silentStepsBeforeWhip: 5, silentMsBeforeWhip: 45, cooldownMs: 0 },
+  });
+  h.emitSession({ type: 'turn/start', data: { turn: 1 } });
+  h.emitSession(toolCallStep(1, 1, [{ id: 'p1', name: 'bash', arguments: { command: 'deploy' } }]));
+  // Overlapping pauses (e.g. approval + ask_user_question) lasting longer than silentMsBeforeWhip
+  h.emitPaused('pause-a');
+  await tick(35);
+  h.emitPaused('pause-b');
+  await tick(35);
+  // While still paused, tool result must NOT trigger time-based whip
+  h.emitSession(toolResult('p1', { isError: false, text: 'waiting' }));
+  await tick(10);
+  assert.equal(h.llmCalls.length, 0, 'must not trigger silentMsBeforeWhip while paused');
+  h.emitResumed('pause-a');
+  await tick(20);
+  assert.equal(h.llmCalls.length, 0, 'still paused until all pause ids resume');
+  h.emitResumed('pause-b');
+  // Immediately after resume, paused duration was subtracted so silentMsBeforeWhip has not elapsed yet
+  h.emitSession(toolResult('p1', { isError: false, text: 'done' }));
+  await tick(10);
+  assert.equal(h.llmCalls.length, 0, 'paused duration must not count toward silentMsBeforeWhip');
+  // Now let real active silence elapse past 45ms
+  await tick(55);
+  h.emitSession(toolResult('p1', { isError: false, text: 'still working' }));
+  await tick();
+  assert.equal(h.llmCalls.length, 1, 'real unpaused elapsed silence should trigger whip');
+});
+
+test('DSH 0.4 assistant/message with interrupted=true is ignored', async () => {
+  const h = makeHarness({ streamImpl: okStream, config: { cooldownMs: 0 } });
+  h.emitSession({ type: 'turn/start', data: { turn: 1 } });
+  h.emitSession(toolOnly(1, 1));
+  h.emitSession({
+    type: 'assistant/message',
+    data: {
+      turn: 1,
+      step: 2,
+      interrupted: true,
+      message: { role: 'assistant', content: [{ type: 'tool-call', id: 'int1', name: 'bash', arguments: '{}' }] },
+    },
+  });
+  await tick();
+  assert.equal(h.llmCalls.length, 0, 'interrupted message must not advance silentStreak or trigger whip');
+  assert.equal(h.steered.length, 0);
+});
+
+test('DSH 0.4 tool/ptc-dispatch catches inner PTC doom-loops and preserves unresolved errors across clean outer run_code', async () => {
+  // Case 1: 3 consecutive inner PTC tool errors trigger doom-loop interruption
+  const hLoop = makeHarness({ streamImpl: okStream, config: { cooldownMs: 0, doomLoopThreshold: 3 } });
+  hLoop.emitSession({ type: 'turn/start', data: { turn: 1 } });
+  hLoop.emitSession(toolCallStep(1, 1, [{ id: 'rc1', name: 'run_code', arguments: { code: '...' } }]));
+  for (let i = 1; i <= 3; i += 1) {
+    hLoop.emitSession({ type: 'tool/ptc-dispatch-start', data: { subCallId: 'sc' + i, name: 'bash', arguments: { command: 'pytest ' + i } } });
+    hLoop.emitSession({ type: 'tool/ptc-dispatch', data: { subCallId: 'sc' + i, name: 'bash', isError: true, error: { name: 'ToolError', code: 'EXEC_FAILED', reason: 'AssertionError in test_' + i } } });
+  }
+  await tick();
+  assert.equal(hLoop.llmCalls.length, 1);
+  const loopPrompt = hLoop.llmCalls[0].messages[0].content[0].text;
+  assert.match(loopPrompt, /AssertionError in test_3/);
+  assert.equal(hLoop.steered.length, 1);
+
+  // Case 2: Inner PTC tool fails, outer run_code exits cleanly -> verifyOnToolError still catches false completion
+  const hVerify = makeHarness({
+    streamImpl: async function* () {
+      yield { type: 'text-delta', text: 'PTC 内的 bash 测试明明失败了，请先修复或如实说明失败原因！' };
+      yield { type: 'finish', reason: { kind: 'stop' } };
+    },
+    config: { whipOnToolOnlyStep: false },
+  });
+  hVerify.emitSession({ type: 'turn/start', data: { turn: 1 } });
+  hVerify.emitSession(toolCallStep(1, 1, [{ id: 'rc2', name: 'run_code', arguments: { code: '...' } }]));
+  hVerify.emitSession({ type: 'tool/ptc-dispatch-start', data: { subCallId: 'sc-err', name: 'bash', arguments: { command: 'npm test' } } });
+  hVerify.emitSession({ type: 'tool/ptc-dispatch', data: { subCallId: 'sc-err', name: 'bash', isError: true, content: [{ type: 'text', text: 'FAIL auth.spec.ts' }] } });
+  // Outer run_code wrapper succeeds (returned the JS object cleanly)
+  hVerify.emitSession(toolResult('rc2', { isError: false, text: '{"failed": true}' }));
+  hVerify.emitSession(withText(1, 2, '全部修改完成，测试全部通过。'));
+  await hVerify.emitStopping(1);
+  assert.equal(hVerify.llmCalls.length, 1, 'outer run_code ok must not erase unresolved inner PTC tool error');
+  assert.equal(hVerify.steered.length, 1);
+  assert.match(hVerify.steered[0].content[0].text, /失败/);
+
+  // Case 3: Subsequent inner PTC tool succeeds -> clears error so verify gate stays quiet
+  const hFixed = makeHarness({ streamImpl: okStream, config: { whipOnToolOnlyStep: false } });
+  hFixed.emitSession({ type: 'turn/start', data: { turn: 1 } });
+  hFixed.emitSession(toolCallStep(1, 1, [{ id: 'rc3', name: 'run_code', arguments: { code: '...' } }]));
+  hFixed.emitSession({ type: 'tool/ptc-dispatch-start', data: { subCallId: 'sc-a', name: 'bash', arguments: { command: 'npm test' } } });
+  hFixed.emitSession({ type: 'tool/ptc-dispatch', data: { subCallId: 'sc-a', name: 'bash', isError: true, content: [{ type: 'text', text: 'FAIL' }] } });
+  hFixed.emitSession({ type: 'tool/ptc-dispatch-start', data: { subCallId: 'sc-b', name: 'bash', arguments: { command: 'npm test' } } });
+  hFixed.emitSession({ type: 'tool/ptc-dispatch', data: { subCallId: 'sc-b', name: 'bash', isError: false, content: [{ type: 'text', text: 'PASS' }] } });
+  hFixed.emitSession(toolResult('rc3', { isError: false, text: '{"ok": true}' }));
+  hFixed.emitSession(withText(1, 2, '已修复并重新测试通过。'));
+  await hFixed.emitStopping(1);
+  assert.equal(hFixed.llmCalls.length, 0);
+});
+
+test('DSH 0.4 BOOKKEEPING_TOOLS are transparent to repeat doom-loop tracking', async () => {
+  const h = makeHarness({
+    streamImpl: okStream,
+    config: { whipOnToolOnlyStep: false, cooldownMs: 0, doomLoopThreshold: 3 },
+  });
+  h.emitSession({ type: 'turn/start', data: { turn: 1 } });
+  // 4 identical todo_write calls must never trip repeat doom-loop
+  for (let i = 1; i <= 4; i += 1) {
+    h.emitSession(toolCallStep(1, i, [{ id: 'tw' + i, name: 'todo_write', arguments: { todos: [{ id: '1', status: 'in_progress' }] } }], '更新进度'));
+  }
+  await tick();
+  assert.equal(h.llmCalls.length, 0, 'bookkeeping tools alone must not trip repeat doom-loop');
+
+  // Bookkeeping interleaved between real identical calls does NOT break the real streak
+  h.emitSession(toolCallStep(1, 5, [{ id: 'b1', name: 'bash', arguments: { command: 'npm test' } }], '跑一次'));
+  h.emitSession(toolCallStep(1, 6, [{ id: 'b2', name: 'bash', arguments: { command: 'npm test' } }], '再跑一次'));
+  h.emitSession(toolCallStep(1, 7, [{ id: 'tw5', name: 'todo_write', arguments: { todos: [] } }], '记一下'));
+  await tick();
+  assert.equal(h.llmCalls.length, 0);
+  h.emitSession(toolCallStep(1, 8, [{ id: 'b3', name: 'bash', arguments: { command: 'npm test' } }], '第三次跑'));
+  await tick();
+  assert.equal(h.llmCalls.length, 1, 'real 3rd repeat across transparent todo_write must trip doom-loop');
+
+  // A follow-up bookkeeping step must NOT re-fire on stale sameToolStreak === 3
+  h.emitSession(toolCallStep(1, 9, [{ id: 'tw6', name: 'update_goal', arguments: { status: 'active' } }], '更新目标'));
+  await tick();
+  assert.equal(h.llmCalls.length, 1, 'bookkeeping-only step must not re-fire stale repeat streak');
+});
+
+test('DSH 0.4 WAIT_POLL_TOOLS skip repeat doom-loop and reset streak on success while still tracking errors', async () => {
+  const h = makeHarness({
+    streamImpl: okStream,
+    config: { whipOnToolOnlyStep: false, cooldownMs: 0, doomLoopThreshold: 3 },
+  });
+  h.emitSession({ type: 'turn/start', data: { turn: 1 } });
+  // Build streak=2 on bash, then wait_agent succeeds -> resets repeat streak
+  h.emitSession(toolCallStep(1, 1, [{ id: 'r1', name: 'bash', arguments: { command: 'status' } }], '检查状态'));
+  h.emitSession(toolCallStep(1, 2, [{ id: 'r2', name: 'bash', arguments: { command: 'status' } }], '再次检查'));
+  for (let i = 1; i <= 4; i += 1) {
+    h.emitSession(toolCallStep(1, 2 + i, [{ id: 'w' + i, name: 'wait_agent', arguments: { ids: ['child-1'] } }], '等待子代理'));
+    h.emitSession(toolResult('w' + i, { isError: false, text: 'running' }));
+  }
+  await tick();
+  assert.equal(h.llmCalls.length, 0, 'polling wait_agent must never trip repeat doom-loop');
+
+  // Next bash(status) starts fresh at streak=1 (not 3)
+  h.emitSession(toolCallStep(1, 7, [{ id: 'r3', name: 'bash', arguments: { command: 'status' } }], '子代理完成再查'));
+  await tick();
+  assert.equal(h.llmCalls.length, 0, 'successful wait_agent must have reset repeat streak');
+
+  // However, 3 consecutive failing job_output calls STILL trip error doom-loop
+  for (let i = 1; i <= 3; i += 1) {
+    h.emitSession(toolCallStep(1, 7 + i, [{ id: 'jo' + i, name: 'job_output', arguments: { job_id: 'bad' } }], '查输出'));
+    h.emitSession(toolResult('jo' + i, { isError: true, text: 'No such job bad' }));
+  }
+  await tick();
+  assert.equal(h.llmCalls.length, 1, 'consecutive errors on wait/poll tools must still trip error doom-loop');
+});
+
+test('DSH 0.4 V4 tool/result role=tool, error.reason excerpt, and origin=rewind sessions work seamlessly', async () => {
+  const h = makeHarness({
+    streamImpl: okStream,
+    config: { whipOnToolOnlyStep: false, cooldownMs: 0, doomLoopThreshold: 2 },
+  });
+  h.agent.session.header = { id: 's1', origin: 'rewind' };
+  h.emitSession({ type: 'turn/start', data: { turn: 1 } });
+  h.emitSession(toolCallStep(1, 1, [{ id: 'v4-1', name: 'read', arguments: { file_path: 'missing.ts' } }]));
+  h.emitSession({
+    type: 'tool/result',
+    data: {
+      turn: 1,
+      step: 1,
+      callId: 'v4-1',
+      name: 'read',
+      isError: true,
+      error: { name: 'ToolError', code: 'ENOENT', reason: 'File missing.ts does not exist' },
+      message: { id: 'm1', role: 'tool', toolCallId: 'v4-1', content: [] },
+    },
+  });
+  h.emitSession(toolCallStep(1, 2, [{ id: 'v4-2', name: 'read', arguments: { file_path: 'other.ts' } }]));
+  h.emitSession({
+    type: 'tool/result',
+    data: {
+      turn: 1,
+      step: 2,
+      callId: 'v4-2',
+      name: 'read',
+      isError: true,
+      error: { name: 'ToolError', code: 'EACCES', reason: 'Permission denied reading other.ts' },
+      message: { id: 'm2', role: 'tool', toolCallId: 'v4-2', content: [] },
+    },
+  });
+  await tick();
+  assert.equal(h.llmCalls.length, 1, 'origin=rewind main session must remain supervised');
+  const prompt = h.llmCalls[0].messages[0].content[0].text;
+  assert.match(prompt, /Permission denied reading other\.ts/);
+  assert.equal(h.steered.length, 1);
 });

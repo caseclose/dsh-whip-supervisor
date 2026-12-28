@@ -41,6 +41,12 @@ const MAX_FILLER_CHARS = 28;
 export const LANGUAGES = Object.freeze(['auto', 'zh', 'en']);
 export const PERSONAS = Object.freeze(['whip', 'pm', 'gentle', 'strict', 'custom']);
 
+// Aligned with DSH 0.4's built-in repeat-tool-reminder semantics:
+// bookkeeping updates are transparent to repeat chains, while state-observing
+// waits reset repeat counts on successful completion.
+const BOOKKEEPING_TOOLS = new Set(['todo_write', 'team_task_update', 'update_goal']);
+const WAIT_POLL_TOOLS = new Set(['wait_agent', 'job_output', 'ask_user_question']);
+
 const EN_FALLBACKS = Object.freeze({
   step: 'You have been calling tools without telling the user anything. Briefly summarize your progress in 1-2 sentences before continuing.',
   turn: 'You are about to finish this turn without writing any user-visible text. Summarize what you did, the result, and anything still pending.',
@@ -428,6 +434,8 @@ function freshState(turn, isSubagent = false) {
     epoch: 0,
     startedAt: Date.now(),
     lastVisibleAt: Date.now(),
+    activePauses: new Set(),
+    pausedSince: 0,
     userGoal: '',
     detectedLang: 'zh',
     sawAssistant: false,
@@ -439,6 +447,7 @@ function freshState(turn, isSubagent = false) {
     toolCalls: 0,
     lastToolNames: [],
     stepPtcTools: [],
+    sawPtcDispatchInStep: false,
     recentActions: [],
     pendingCalls: new Map(),
     lastCallSig: '',
@@ -556,10 +565,19 @@ function buildContextLines(st, cfg, lang) {
   return lines;
 }
 
+function effectiveSilentMs(st, now = Date.now()) {
+  const activePauseMs = st.pausedSince > 0 ? Math.max(0, now - st.pausedSince) : 0;
+  return Math.max(0, now - st.lastVisibleAt - activePauseMs);
+}
+
+function isRepeatTrackedTool(toolName) {
+  return Boolean(toolName) && !BOOKKEEPING_TOOLS.has(toolName) && !WAIT_POLL_TOOLS.has(toolName);
+}
+
 function buildPrompt(kind, meta, st, cfg, lang, isSubagent) {
   const sep = lang === 'en' ? ', ' : '、';
   const tools = st.lastToolNames.length > 0 ? st.lastToolNames.join(sep) : (lang === 'en' ? 'several tools' : '若干工具');
-  const elapsedSec = Math.max(0, Math.floor((Date.now() - st.lastVisibleAt) / 1000));
+  const elapsedSec = Math.max(0, Math.floor(effectiveSilentMs(st) / 1000));
   const ctxLines = buildContextLines(st, cfg, lang);
   const escalation = st.consecutiveWhacks >= 2
     ? (lang === 'en'
@@ -963,12 +981,13 @@ export function apply(ctx, config) {
     if (st.isSubagent) return;
     if (!cfg.whipOnToolOnlyStep) return;
     if (st.inflight) return;
+    if (st.activePauses.size > 0) return;
     if (st.whacks >= cfg.maxWhacksPerTurn) return;
     if (st.consecutiveWhacks >= cfg.maxConsecutiveWhacks) return;
     const hitSteps = st.silentStreak >= cfg.silentStepsBeforeWhip;
     const hitTime = cfg.silentMsBeforeWhip > 0
       && st.silentStreak >= 1
-      && (Date.now() - st.lastVisibleAt) >= cfg.silentMsBeforeWhip;
+      && effectiveSilentMs(st) >= cfg.silentMsBeforeWhip;
     if (!hitSteps && !hitTime) return;
     const now = Date.now();
     if (st.lastWhackAt > 0 && now - st.lastWhackAt < cfg.cooldownMs) return;
@@ -987,10 +1006,87 @@ export function apply(ctx, config) {
     launchAsyncWhip(session, st, 'doom-loop', { step, loopReason, loopSignature });
   }
 
+  function extractSessionId(payload) {
+    const id = payload?.agent?.session?.id ?? payload?.session?.id ?? payload?.sessionId;
+    return typeof id === 'string' && id ? id : '';
+  }
+
+  function handleToolOutcome(session, st, cfg, isSubagent, outcome) {
+    const { callId, toolName, isError, errText, step, fromPtc } = outcome;
+    const pending = callId ? st.pendingCalls.get(callId) : null;
+    const resolvedName = sanitizeToolName(pending?.name ?? toolName ?? '')
+      || st.lastToolNames[st.lastToolNames.length - 1]
+      || '';
+    if (pending?.action) pending.action.status = isError ? 'error' : 'ok';
+    if (fromPtc) st.sawPtcDispatchInStep = true;
+
+    const isCleanOuterPtcWrapper = !fromPtc && !isError && resolvedName === 'run_code' && st.sawPtcDispatchInStep;
+    if (isCleanOuterPtcWrapper) {
+      st.sawPtcDispatchInStep = false;
+    } else if (isError) {
+      st.errorStreak += 1;
+      st.lastToolFailed = true;
+      st.lastFailedTool = resolvedName;
+      st.lastErrorExcerpt = sanitizePromptSnippet(redactSecrets(errText), MAX_ERROR_CHARS);
+      if (cfg.doomLoopThreshold > 0 && st.errorStreak >= cfg.doomLoopThreshold) {
+        maybeWhipDoomLoop(session, st, step, 'errors', resolvedName);
+        return;
+      }
+    } else {
+      st.errorStreak = 0;
+      st.lastToolFailed = false;
+      st.lastFailedTool = '';
+      st.lastErrorExcerpt = '';
+      if (WAIT_POLL_TOOLS.has(resolvedName)) {
+        st.lastCallSig = '';
+        st.sameToolStreak = 0;
+      }
+    }
+
+    if (!isSubagent && cfg.silentMsBeforeWhip > 0 && st.sawAssistant && !st.lastAssistantHadText && st.silentStreak >= 1) {
+      if (effectiveSilentMs(st) >= cfg.silentMsBeforeWhip) {
+        maybeWhipStep(session, st, step);
+      }
+    }
+  }
+
+  ctx.on('agent/paused', (payload) => {
+    try {
+      const id = extractSessionId(payload);
+      if (!id) return;
+      const st = states.get(id);
+      if (!st || st.turn === null) return;
+      const pauseKey = payload?.id !== undefined && payload?.id !== null ? String(payload.id) : '__anon__';
+      if (st.activePauses.size === 0) {
+        st.pausedSince = Date.now();
+      }
+      st.activePauses.add(pauseKey);
+    } catch (error) {
+      log('warn', 'agent/paused handler failed', error);
+    }
+  });
+
+  ctx.on('agent/resumed', (payload) => {
+    try {
+      const id = extractSessionId(payload);
+      if (!id) return;
+      const st = states.get(id);
+      if (!st || st.turn === null) return;
+      const pauseKey = payload?.id !== undefined && payload?.id !== null ? String(payload.id) : '__anon__';
+      if (st.activePauses.delete(pauseKey) && st.activePauses.size === 0 && st.pausedSince > 0) {
+        const pausedMs = Math.max(0, Date.now() - st.pausedSince);
+        st.lastVisibleAt += pausedMs;
+        st.pausedSince = 0;
+      }
+    } catch (error) {
+      log('warn', 'agent/resumed handler failed', error);
+    }
+  });
+
   ctx.on('agent/disposed', (payload) => {
     try {
-      const id = payload?.agent?.session?.id ?? payload?.session?.id ?? payload?.sessionId;
-      if (typeof id !== 'string' || !id) return;
+      const id = extractSessionId(payload);
+      if (!id) return;
       pendingGoals.delete(id);
       const st = states.get(id);
       if (st) {
@@ -1069,6 +1165,8 @@ export function apply(ctx, config) {
         abortControllerSafe(st.inflightAbort, new Error('whip-supervisor: superseded by user steer'));
         st.epoch += 1;
         st.lastVisibleAt = Date.now();
+        st.activePauses.clear();
+        st.pausedSince = 0;
         st.sawAssistant = false;
         st.lastAssistantHadText = false;
         st.lastAssistantText = '';
@@ -1078,6 +1176,7 @@ export function apply(ctx, config) {
         st.toolCalls = 0;
         st.lastToolNames = [];
         st.stepPtcTools = [];
+        st.sawPtcDispatchInStep = false;
         st.recentActions = [];
         st.pendingCalls.clear();
         st.lastCallSig = '';
@@ -1100,6 +1199,7 @@ export function apply(ctx, config) {
         if (!st || st.turn === null) return;
         const subName = sanitizeToolName(event.data?.name);
         if (!subName) return;
+        st.sawPtcDispatchInStep = true;
         if (!st.stepPtcTools.includes(subName)) {
           st.stepPtcTools.push(subName);
           if (st.stepPtcTools.length > 6) st.stepPtcTools = st.stepPtcTools.slice(-6);
@@ -1112,7 +1212,7 @@ export function apply(ctx, config) {
         const action = { callId, name: subName, target, status: 'pending' };
         recordAction(st, action);
         if (callId) rememberPendingCall(st, String(callId), { name: subName, target, sig, action });
-        if (sig) {
+        if (sig && isRepeatTrackedTool(subName)) {
           if (sig === st.lastCallSig) st.sameToolStreak += 1;
           else {
             st.lastCallSig = sig;
@@ -1122,6 +1222,25 @@ export function apply(ctx, config) {
             maybeWhipDoomLoop(session, st, event.data?.step ?? st.steps, 'repeat', sig);
           }
         }
+        return;
+      }
+
+      if (event.type === 'tool/ptc-dispatch') {
+        const st = states.get(id);
+        if (!st || st.turn === null) return;
+        const data = event.data ?? {};
+        const callId = String(data.subCallId ?? data.callId ?? '');
+        const isError = Boolean(data.isError);
+        const errText = extractTextContent(data.content ?? '')
+          || (typeof data.error === 'string' ? data.error : (data.error?.reason ?? data.error?.message ?? data.error?.name ?? ''));
+        handleToolOutcome(session, st, cfg, isSubagent, {
+          callId,
+          toolName: data.name ?? '',
+          isError,
+          errText,
+          step: data.step ?? st.steps,
+          fromPtc: true,
+        });
         return;
       }
 
@@ -1147,44 +1266,30 @@ export function apply(ctx, config) {
         const data = event.data ?? {};
         const message = data.message ?? {};
         const callId = String(message.source?.callId ?? message.toolCallId ?? data.callId ?? '');
-        const pending = callId ? st.pendingCalls.get(callId) : null;
-        const toolName = sanitizeToolName(pending?.name ?? data.name ?? message.name ?? '') || st.lastToolNames[st.lastToolNames.length - 1] || '';
         const exitCode = typeof message.exitCode === 'number' ? message.exitCode : (typeof data.exitCode === 'number' ? data.exitCode : 0);
         const isError = Boolean(message.isError ?? data.isError) || exitCode !== 0;
-        if (pending?.action) pending.action.status = isError ? 'error' : 'ok';
-
-        if (isError) {
-          st.errorStreak += 1;
-          st.lastToolFailed = true;
-          st.lastFailedTool = toolName;
-          const errText = extractTextContent(message.content ?? data.content ?? data.error ?? '');
-          st.lastErrorExcerpt = sanitizePromptSnippet(redactSecrets(errText), MAX_ERROR_CHARS);
-          if (cfg.doomLoopThreshold > 0 && st.errorStreak >= cfg.doomLoopThreshold) {
-            maybeWhipDoomLoop(session, st, data.step ?? st.steps, 'errors', toolName);
-            return;
-          }
-        } else {
-          st.errorStreak = 0;
-          st.lastToolFailed = false;
-          st.lastFailedTool = '';
-          st.lastErrorExcerpt = '';
-        }
-
-        if (!isSubagent && cfg.silentMsBeforeWhip > 0 && st.sawAssistant && !st.lastAssistantHadText && st.silentStreak >= 1) {
-          if ((Date.now() - st.lastVisibleAt) >= cfg.silentMsBeforeWhip) {
-            maybeWhipStep(session, st, data.step ?? st.steps);
-          }
-        }
+        const errText = extractTextContent(message.content ?? data.content ?? '')
+          || (typeof data.error === 'string' ? data.error : (data.error?.reason ?? data.error?.message ?? data.error?.name ?? ''));
+        handleToolOutcome(session, st, cfg, isSubagent, {
+          callId,
+          toolName: data.name ?? message.name ?? '',
+          isError,
+          errText,
+          step: data.step ?? st.steps,
+          fromPtc: false,
+        });
         return;
       }
 
       if (event.type !== 'assistant/message') return;
       const data = event.data ?? {};
+      if (data.interrupted === true) return;
       const turn = data.turn ?? 0;
       let st = states.get(id);
       if (!st || st.turn !== turn) {
         st = setFreshState(id, turn, new Error('whip-supervisor: superseded by new turn'), isSubagent);
       }
+      st.sawPtcDispatchInStep = false;
 
       const blocks = Array.isArray(data.message?.content) ? data.message.content : [];
       const visibleText = extractTextContent(blocks);
@@ -1213,7 +1318,7 @@ export function apply(ctx, config) {
         const action = isPtcWrapper ? null : { callId: callId ? String(callId) : '', name: tName, target, status: 'pending' };
         if (action) recordAction(st, action);
         if (callId) rememberPendingCall(st, String(callId), { name: tName, target, sig, action });
-        if (!isPtcWrapper && sig) {
+        if (!isPtcWrapper && sig && isRepeatTrackedTool(tName)) {
           if (sig === st.lastCallSig) st.sameToolStreak += 1;
           else {
             st.lastCallSig = sig;
@@ -1239,16 +1344,17 @@ export function apply(ctx, config) {
         st.pendingCompliance = null;
       }
 
-      if (cfg.doomLoopThreshold > 0 && st.sameToolStreak >= cfg.doomLoopThreshold) {
+      if (latestLoopSig && cfg.doomLoopThreshold > 0 && st.sameToolStreak >= cfg.doomLoopThreshold) {
         if (hasSubstantiveText) {
           st.silentStreak = 0;
           st.lastFillerText = '';
           st.lastVisibleAt = Date.now();
+          if (st.pausedSince > 0) st.pausedSince = st.lastVisibleAt;
         } else if (!isSubagent && toolNames.length > 0) {
           st.silentStreak += 1;
           st.lastFillerText = treatedAsFiller ? sanitizePromptSnippet(visibleText, MAX_FILLER_CHARS) : '';
         }
-        maybeWhipDoomLoop(session, st, data.step, 'repeat', latestLoopSig || st.lastCallSig);
+        maybeWhipDoomLoop(session, st, data.step, 'repeat', latestLoopSig);
         return;
       }
 
@@ -1259,6 +1365,7 @@ export function apply(ctx, config) {
         st.consecutiveWhacks = 0;
         st.lastFillerText = '';
         st.lastVisibleAt = Date.now();
+        if (st.pausedSince > 0) st.pausedSince = st.lastVisibleAt;
         st.epoch += 1;
         abortControllerSafe(st.inflightAbort, new Error('whip-supervisor: main model emitted visible text'));
         return;

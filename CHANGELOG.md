@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.3.1 — 2026-12-28
+
+Full compatibility and runtime adaptation for **DeepSeek Harness `0.4.0-rc.1`** (Session Format V4) while retaining full backward compatibility with `0.3.x`.
+
+### DSH 0.4 Compatibility & Manifest
+- **Widened `engines.dsh` range to `>=0.3.0-rc.2 <0.5.0-0`**: passes DSH `0.4.0-rc.1` compatibility preflight (`@deepseek-ai/dsh-app-boot`) and marketplace semver validation while staying compatible with `0.3.x`.
+- **Storefront metadata alignment**: added top-level `"icon": "./icon.svg"` and `"dsh.manifestVersion": 1` in `package.json` alongside existing `./icon` export.
+
+### DSH 0.4 Runtime Behavioral Adaptations
+- **Pause-aware silence timer (`agent/paused` / `agent/resumed`)**: freezes `silentMsBeforeWhip` elapsed silence counting across overlapping human-in-the-loop pauses (tool approvals, `ask_user_question`, plan review) so waiting on the user never triggers false time-based whips.
+- **Stream interruption safety (`assistant/message` `interrupted: true`)**: ignores interrupted partial assistant messages emitted during streaming cancellation so they do not advance step/silence counters or trigger whips.
+- **Full PTC inner tool outcome tracking (`tool/ptc-dispatch`)**: tracks inner PTC sub-tool errors for both doom-loop detection and the `verifyOnToolError` turn-end gate; a clean outer `run_code` wrapper result no longer masks an unresolved inner PTC error, and V4 `error.reason` excerpts are extracted automatically.
+- **Aligned repeat-loop exemptions with DSH 0.4 `dsh-repeat-tool-reminder`**: `BOOKKEEPING_TOOLS` (`todo_write`, `team_task_update`, `update_goal`) are transparent to repeat tracking (neither increment nor re-fire stale streaks), and `WAIT_POLL_TOOLS` (`wait_agent`, `job_output`, `ask_user_question`) skip repeat loops and reset streak on success while still tracking consecutive errors.
+- **Tests**: expanded the native Node unit test suite from 40 to **46 tests** covering all DSH `0.4.0-rc.1` events, V4 `tool/result` (`role: "tool"`, `error.reason`), and `origin: "rewind"` sessions.
+
+### Automation & Release Infrastructure
+- **Automated DSH compatibility & marketplace monitor**: added `scripts/monitor-dsh.mjs` and `.github/workflows/monitor.yml` (daily scheduled + manual trigger) to track upstream DSH releases, npm/GitHub Release `.tgz` sync, and all 13 plugin marketplace listings/PRs.
+- **Automated GitHub Release `.tgz` & npm OIDC Trusted Publishing**: added `.github/workflows/release.yml` on `v*` tags to run tests, attach `dsh-whip-supervisor-<version>.tgz` to GitHub Releases, and publish to npm via OIDC provenance.
+
 ## 0.3.0 — 2026-12-24
 
 Evolves `dsh-whip-supervisor` from a single-dimension silence nudger into a lightweight, zero-dependency **runtime behavioral supervisor** while keeping full backward compatibility with v0.2 configurations.

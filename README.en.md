@@ -9,9 +9,9 @@
   </p>
   <p>
     <a href="https://www.npmjs.com/package/dsh-whip-supervisor"><img src="https://img.shields.io/npm/v/dsh-whip-supervisor?style=flat-square&amp;logo=npm&amp;logoColor=white&amp;label=npm&amp;labelColor=18181B&amp;color=3A50F2" alt="npm version" /></a>
-    <a href="https://www.npmjs.com/package/dsh-whip-supervisor"><img src="https://img.shields.io/badge/downloads-1.4k%2B-5C78FF?style=flat-square&amp;labelColor=18181B" alt="1.4k+ downloads" /></a>
+    <a href="https://www.npmjs.com/package/dsh-whip-supervisor"><img src="https://img.shields.io/badge/downloads-1.6k%2B-5C78FF?style=flat-square&amp;labelColor=18181B" alt="1.6k+ downloads" /></a>
     <a href="https://github.com/caseclose/dsh-whip-supervisor/actions/workflows/test.yml"><img src="https://img.shields.io/github/actions/workflow/status/caseclose/dsh-whip-supervisor/test.yml?style=flat-square&amp;logo=githubactions&amp;logoColor=white&amp;label=tests&amp;labelColor=18181B" alt="CI tests" /></a>
-    <img src="https://img.shields.io/badge/DSH-%5E0.3.0--rc.2-3A50F2?style=flat-square&amp;labelColor=18181B" alt="DSH ^0.3.0-rc.2" />
+    <img src="https://img.shields.io/badge/DSH-0.3%20%7C%200.4-3A50F2?style=flat-square&amp;labelColor=18181B" alt="DSH 0.3 | 0.4" />
     <img src="https://img.shields.io/badge/Node-%3E%3D20-16A34A?style=flat-square&amp;logo=node.js&amp;logoColor=white&amp;labelColor=18181B" alt="Node >=20" />
     <img src="https://img.shields.io/badge/deps-0-16A34A?style=flat-square&amp;labelColor=18181B" alt="Zero dependencies" />
     <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-F59E0B?style=flat-square&amp;labelColor=18181B" alt="MIT license" /></a>
@@ -43,7 +43,7 @@
 
 ## Why this plugin
 
-| Pain point | What `dsh-whip-supervisor` (`v0.3.0`) does |
+| Pain point | What `dsh-whip-supervisor` (`v0.3.1`) does |
 | :--- | :--- |
 | **Silent tool loops & long blocking commands**<br />Only spinners/tool rows appear, or a single slow `bash` runs for >1 minute | **Step + elapsed-time dual watch**: fires after `silentStepsBeforeWhip` (default `2`) consecutive silent steps **or** once elapsed silence passes `silentMsBeforeWhip` (`60s`) when a tool completes (30s step cooldown) |
 | **Hollow filler phrases bypass naive text checks**<br />Model says `"Let me check."` / `"让我看看"` every step to dodge nudges | **Anti-filler detection (`ignoreFillerText`)**: short transitional phrases paired with tool calls do not reset `silentStreak` and are called out in the supervisor prompt |
@@ -128,7 +128,7 @@ plugin_manager({ action: "install_bundle", target: "/path/to/dsh-whip-supervisor
 
 ### Requirements
 
-- **DeepSeek Harness**: `0.3.0-rc.2` or compatible `0.3.x` (declared in `engines.dsh`), Node.js `>=20`.
+- **DeepSeek Harness**: `>=0.3.0-rc.2 <0.5.0-0` (verified on both `0.4.0-rc.1` Session V4 and `0.3.x`), Node.js `>=20`.
 - **Configured LLM route**: defaults to `provider: deepseek-account`, `model: deepseek-flash`, `reasoningEffort: off`. Switch `provider` and `model` in **DSH Settings** or `cordis.patch.yml` to any registered provider/gateway; if unavailable, the plugin seamlessly falls back to language-matched static nudges without crashing.
 
 ---
@@ -300,7 +300,7 @@ npm test
 # or: node --test test/index.test.mjs
 ```
 
-All **40 unit tests** cover:
+All **46 unit tests** cover:
 - Module exports & Schemastery `buildConfigSchema` (26 `.volatile()` fields + `z.union` / `z.const` enums)
 - Step-level silence triggers, substantive text resets across long turns, `maxConsecutiveWhacks` circuit-breaking, `maxWhacksPerTurn`, and `cooldownMs` boundaries
 - `agent/turn-stopping` silent interception, hook signal abort races, `turn/end`, superseded `turn/start`, mid-flight visible text cancellation, and `agent/disposed` state eviction
@@ -308,7 +308,8 @@ All **40 unit tests** cover:
 - Auto zh/en language matching & explicit override, context-aware snapshots with secret redaction, previous notice memory & escalation cues
 - 5 persona presets + `customSystemPrompt`, 0-token tier-1 local escalation (`tieredEscalation`)
 - Elapsed silence trigger (`silentMsBeforeWhip`), hollow filler detection (`ignoreFillerText`)
-- Doom-loop detection (repeated identical tool calls even with text + consecutive `tool/result` errors), `tool/ptc-dispatch-start` & `tool/code-dispatch-start` awareness
+- Doom-loop detection (repeated identical tool calls even with text + consecutive `tool/result` errors), `tool/ptc-dispatch-start`, `tool/code-dispatch-start`, & `tool/ptc-dispatch` awareness
+- DSH `0.4.0-rc.1` coverage: `agent/paused` / `agent/resumed` pause-aware silence timer, `assistant/message` `interrupted: true` skip, inner PTC error preservation across clean outer `run_code`, `BOOKKEEPING_TOOLS` & `WAIT_POLL_TOOLS` repeat exemptions, V4 `tool/result` (`role: "tool"`, `error.reason`), and `origin: "rewind"` sessions
 - `verifyOnToolError` gate (catches false completion, passes on `PASS`, fails open on error, skips resolved errors)
 - Optional `watchSubagents` doom-loop watchdog & unconditional `side` isolation, turn compliance telemetry, and `UNSUPPORTED_REASONING_EFFORT` automatic retry
 
@@ -320,7 +321,8 @@ dsh-whip-supervisor/
 ├── index.js              # Host-only plugin core (plain ESM, zero runtime deps)
 ├── cordis.patch.yml      # Bundle default config patch
 ├── locale/               # DSH storefront metadata (zh.json / en.json)
-├── test/index.test.mjs   # 40 native Node unit tests
+├── test/index.test.mjs   # 46 native Node unit tests
+├── scripts/              # DSH compatibility & marketplace monitor script
 ├── docs/                 # GitHub Pages showcase site & YAML config builder
 ├── assets/               # Storefront icon & dual-theme README visuals
 └── icon.svg              # Vector plugin icon

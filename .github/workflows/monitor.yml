@@ -1,0 +1,142 @@
+name: monitor-dsh-and-markets
+
+on:
+  schedule:
+    # Daily at 01:00 UTC (09:00 UTC+8)
+    - cron: '0 1 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: monitor-dsh-and-markets
+  cancel-in-progress: false
+
+jobs:
+  monitor:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Load previous monitor snapshot from dashboard issue
+        id: load_prev
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('node:fs');
+            const labelName = 'monitor';
+            try {
+              await github.rest.issues.getLabel({ ...context.repo, name: labelName });
+            } catch {
+              await github.rest.issues.createLabel({
+                ...context.repo,
+                name: labelName,
+                color: '3A50F2',
+                description: 'Automated DSH version compatibility & marketplace status monitor',
+              });
+            }
+
+            const { data: issues } = await github.rest.issues.listForRepo({
+              ...context.repo,
+              state: 'open',
+              labels: labelName,
+              per_page: 10,
+            });
+            const tracker = issues.find((i) => !i.pull_request && i.title.startsWith('[Monitor]'));
+            if (tracker) {
+              core.setOutput('issue_number', String(tracker.number));
+              const m = (tracker.body || '').match(/<!-- MONITOR_STATE_JSON\n([\s\S]*?)\n-->/);
+              if (m) {
+                fs.writeFileSync('/tmp/prev-monitor.json', m[1], 'utf8');
+                core.info(`Loaded previous snapshot from issue #${tracker.number}`);
+              }
+            }
+
+      - name: Run DSH compatibility & marketplace monitor
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          node scripts/monitor-dsh.mjs \
+            --prev-json /tmp/prev-monitor.json \
+            --json /tmp/monitor-report.json \
+            --markdown /tmp/monitor-report.md
+          cat /tmp/monitor-report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Update dashboard issue and notify on new alerts
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('node:fs');
+            const report = JSON.parse(fs.readFileSync('/tmp/monitor-report.json', 'utf8'));
+            const markdown = fs.readFileSync('/tmp/monitor-report.md', 'utf8');
+
+            // Keep compact state snapshot embedded in issue body for next diff
+            const compactState = {
+              checkedAt: report.checkedAt,
+              local: report.local,
+              dsh: report.dsh,
+              channels: report.channels,
+              ownRepo: report.ownRepo,
+              awesomeSite: report.awesomeSite,
+              markets: report.markets.map((m) => ({
+                key: m.key,
+                label: m.label,
+                status: m.status,
+                comments: m.comments,
+                updatedAt: m.updatedAt,
+              })),
+              externalMentions: report.externalMentions.map((x) => ({ url: x.url, repo: x.repo, number: x.number })),
+              alerts: report.alerts,
+            };
+            const body = `${markdown}\n\n---\n_由 \`.github/workflows/monitor.yml\` 自动维护 · 仅在发现新异动时追加评论通知。_\n\n<!-- MONITOR_STATE_JSON\n${JSON.stringify(compactState)}\n-->\n`;
+
+            const title = '[Monitor] DSH 版本兼容与插件市场状态看板';
+            let issueNumber = Number('${{ steps.load_prev.outputs.issue_number }}' || '0');
+            let createdNow = false;
+
+            if (issueNumber > 0) {
+              await github.rest.issues.update({
+                ...context.repo,
+                issue_number: issueNumber,
+                title,
+                body,
+              });
+            } else {
+              const { data: created } = await github.rest.issues.create({
+                ...context.repo,
+                title,
+                body,
+                labels: ['monitor'],
+              });
+              issueNumber = created.number;
+              createdNow = true;
+            }
+
+            const actionable = (report.newAlerts || []).filter(
+              (a) => a.severity === 'critical' || a.severity === 'warning' || a.code.startsWith('new-mention:') || a.code.startsWith('own-'),
+            );
+            if (!createdNow && actionable.length > 0) {
+              const lines = [
+                `### 🔔 检测到 ${actionable.length} 项新异动（\`${report.checkedAt}\`）`,
+                '',
+                ...actionable.map((a) => {
+                  const icon = a.severity === 'critical' ? '🔴' : a.severity === 'warning' ? '🟠' : '🔵';
+                  return `- ${icon} ${a.message}`;
+                }),
+                '',
+                `查看完整运行日志：[Workflow Run](${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId})`,
+              ];
+              await github.rest.issues.createComment({
+                ...context.repo,
+                issue_number: issueNumber,
+                body: lines.join('\n'),
+              });
+            } else {
+              core.info(`Dashboard issue #${issueNumber} updated; no new alerts to notify.`);
+            }
