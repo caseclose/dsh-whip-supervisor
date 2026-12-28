@@ -18,7 +18,7 @@ const TRACKED_MARKETS = [
   { repo: 'losebird/dsh-plugin-market', number: 128, label: 'dsh-plugin-market', group: 'listed' },
   { repo: 'polang233/dsh-plugin-index', number: 1132, label: 'dsh-plugin-index', group: 'listed' },
   { repo: 'bruc3van/awesome-dsh-plugin-pro', number: 209, label: 'awesome-dsh-plugin-pro', group: 'listed' },
-  { repo: 'dshworks/awesome-dsh-plugins', number: 294, label: 'dshworks', group: 'listed' },
+  { repo: 'dshworks/awesome-dsh-plugins', number: 304, label: 'dshworks', group: 'listed' },
   { repo: 'dshplugin/dsh-plugin-hub', number: 1158, label: 'dsh-plugin.org', group: 'needs-action' },
   { repo: 'dsh-pluginmarket/metadata', number: 12229, label: 'dsh-pluginmarket', group: 'pending' },
   { repo: 'zhu1090093659/dsh-community-plugins', number: 316, label: 'dsh-community-plugins', group: 'pending' },
@@ -227,32 +227,81 @@ async function fetchMarketItem(item) {
     };
   }
   const d = res.data;
+  const isPr = Boolean(d.pull_request);
   const mergedAt = d.pull_request?.merged_at ?? '';
   const merged = Boolean(mergedAt);
   const status = merged ? 'merged' : String(d.state || 'unknown');
   const commentsCount = Number(d.comments ?? 0);
   let lastComment = null;
+  let reviewsCount = 0;
+  let latestReview = null;
+  let mergeable = null;
+  let mergeableState = '';
+
+  const extraTasks = [];
   if (commentsCount > 0) {
-    const cRes = await fetchJson(
-      `https://api.github.com/repos/${item.repo}/issues/${item.number}/comments?per_page=100`,
-      { github: true },
+    extraTasks.push(
+      fetchJson(
+        `https://api.github.com/repos/${item.repo}/issues/${item.number}/comments?per_page=100`,
+        { github: true },
+      ).then((cRes) => {
+        if (cRes.ok && Array.isArray(cRes.data) && cRes.data.length > 0) {
+          const last = cRes.data[cRes.data.length - 1];
+          lastComment = {
+            author: last.user?.login ?? 'unknown',
+            createdAt: last.created_at ?? '',
+            body: excerpt(last.body ?? '', 120),
+          };
+        }
+      }),
     );
-    if (cRes.ok && Array.isArray(cRes.data) && cRes.data.length > 0) {
-      const last = cRes.data[cRes.data.length - 1];
-      lastComment = {
-        author: last.user?.login ?? 'unknown',
-        createdAt: last.created_at ?? '',
-        body: excerpt(last.body ?? '', 120),
-      };
-    }
   }
+  if (isPr && status === 'open') {
+    extraTasks.push(
+      fetchJson(
+        `https://api.github.com/repos/${item.repo}/pulls/${item.number}/reviews?per_page=100`,
+        { github: true },
+      ).then((rRes) => {
+        if (rRes.ok && Array.isArray(rRes.data)) {
+          const submitted = rRes.data.filter((r) => r && r.state && r.state !== 'PENDING');
+          reviewsCount = submitted.length;
+          if (submitted.length > 0) {
+            const last = submitted[submitted.length - 1];
+            latestReview = {
+              author: last.user?.login ?? 'unknown',
+              state: String(last.state),
+              submittedAt: last.submitted_at ?? '',
+              body: excerpt(last.body ?? '', 120),
+            };
+          }
+        }
+      }),
+    );
+    extraTasks.push(
+      fetchJson(
+        `https://api.github.com/repos/${item.repo}/pulls/${item.number}`,
+        { github: true },
+      ).then((pRes) => {
+        if (pRes.ok && pRes.data) {
+          mergeable = typeof pRes.data.mergeable === 'boolean' ? pRes.data.mergeable : null;
+          mergeableState = String(pRes.data.mergeable_state ?? '');
+        }
+      }),
+    );
+  }
+  if (extraTasks.length > 0) await Promise.all(extraTasks);
+
   return {
     ...item,
-    type: d.pull_request ? 'pr' : 'issue',
+    type: isPr ? 'pr' : 'issue',
     key: `${item.repo}#${item.number}`,
     status,
     title: d.title ?? '',
     comments: commentsCount,
+    reviewsCount,
+    latestReview,
+    mergeable,
+    mergeableState,
     updatedAt: d.updated_at ?? '',
     mergedAt,
     url: d.html_url ?? `https://github.com/${item.repo}/issues/${item.number}`,
@@ -355,6 +404,26 @@ function buildAlerts(report, prev) {
         `市场 ${m.label} (${m.key}) 新增评论（${pm.comments} → ${m.comments}）${who}`,
       );
     }
+    const prevReviews = Number(pm.reviewsCount ?? 0);
+    if (m.status !== 'fetch-error' && pm.status !== 'fetch-error' && Number(m.reviewsCount ?? 0) > prevReviews) {
+      const rev = m.latestReview
+        ? `（@${m.latestReview.author} [${m.latestReview.state}]${m.latestReview.body ? `: "${m.latestReview.body}"` : ''}）`
+        : '';
+      push(
+        'warning',
+        `market-review:${m.key}:${m.reviewsCount}`,
+        `市场 ${m.label} (${m.key}) 新增 PR Review（${prevReviews} → ${m.reviewsCount}）${rev}`,
+      );
+    }
+  }
+  for (const m of report.markets) {
+    if (m.status === 'open' && (m.mergeable === false || m.mergeableState === 'dirty')) {
+      push(
+        'warning',
+        `market-conflict:${m.key}`,
+        `市场 PR ${m.label} (${m.key}) 存在合并冲突，需要 rebase / 解决冲突`,
+      );
+    }
   }
 
   // 5. Own repo issues / PRs & external mentions
@@ -455,13 +524,26 @@ function renderMarkdown(report) {
 
   lines.push(`## 3. 插件市场收录进度（共 ${report.markets.length} 个：merged ${summaryCounts.merged} · open ${summaryCounts.open} · closed ${summaryCounts.closed}）`);
   lines.push('');
-  lines.push('| 市场 | 跟踪项 | 状态 | 评论数 | 最近更新 | 最新评论摘要 |');
+  lines.push('| 市场 | 跟踪项 | 状态 | 评论/审查 | 最近更新 | 最新动态摘要 |');
   lines.push('| :--- | :--- | :--- | :---: | :--- | :--- |');
   for (const m of report.markets) {
-    const commentText = m.lastComment
-      ? `@${m.lastComment.author}: ${m.lastComment.body.replace(/\|/g, '\\|')}`
-      : '—';
-    lines.push(`| ${m.label} | [#${m.number}](${m.url}) | ${statusIcon(m.status)} | ${m.comments} | ${m.updatedAt ? m.updatedAt.slice(0, 10) : 'N/A'} | ${commentText} |`);
+    const revCount = Number(m.reviewsCount ?? 0);
+    const countCell = m.type === 'pr' && m.status === 'open' ? `${m.comments} / ${revCount}r` : String(m.comments);
+    const hasConflict = m.status === 'open' && (m.mergeable === false || m.mergeableState === 'dirty');
+    const conflictPrefix = hasConflict ? '⚠️ 冲突 · ' : '';
+    const useReview = m.latestReview && (!m.lastComment || (m.latestReview.submittedAt && m.latestReview.submittedAt >= (m.lastComment.createdAt || '')));
+    let activityText = '—';
+    if (useReview) {
+      const stateTag = m.latestReview.state === 'CHANGES_REQUESTED'
+        ? '🔴 CHANGES_REQUESTED'
+        : m.latestReview.state === 'APPROVED'
+          ? '✅ APPROVED'
+          : m.latestReview.state;
+      activityText = `[${stateTag}] @${m.latestReview.author}${m.latestReview.body ? `: ${m.latestReview.body.replace(/\|/g, '\\|')}` : ''}`;
+    } else if (m.lastComment) {
+      activityText = `@${m.lastComment.author}: ${m.lastComment.body.replace(/\|/g, '\\|')}`;
+    }
+    lines.push(`| ${m.label} | [#${m.number}](${m.url}) | ${statusIcon(m.status)} | ${countCell} | ${m.updatedAt ? m.updatedAt.slice(0, 10) : 'N/A'} | ${conflictPrefix}${activityText} |`);
   }
   lines.push('');
 
@@ -500,6 +582,7 @@ async function main() {
     ownRepoRes,
     ownRelRes,
     ownPrsRes,
+    ownIssuesRes,
     awesomeRes,
     searchRes,
   ] = await Promise.all([
@@ -510,6 +593,7 @@ async function main() {
     fetchJson(`https://api.github.com/repos/${OWNER_REPO}`, { github: true }),
     fetchJson(`https://api.github.com/repos/${OWNER_REPO}/releases/latest`, { github: true }),
     fetchJson(`https://api.github.com/repos/${OWNER_REPO}/pulls?state=open&per_page=30`, { github: true }),
+    fetchJson(`https://api.github.com/repos/${OWNER_REPO}/issues?state=open&per_page=100`, { github: true }),
     fetchJson(AWESOME_PLUGINS_JSON, { timeoutMs: 12000 }),
     fetchJson(`https://api.github.com/search/issues?q=${encodeURIComponent(`"${PKG_NAME}"`)}&sort=updated&order=desc&per_page=30`, { github: true }),
   ]);
@@ -591,8 +675,15 @@ async function main() {
   }
 
   const openPrCount = ownPrsRes.ok && Array.isArray(ownPrsRes.data) ? ownPrsRes.data.length : 0;
-  const openIssuesRaw = ownRepoRes.ok ? Number(ownRepoRes.data?.open_issues_count ?? 0) : null;
-  const openIssues = openIssuesRaw !== null ? Math.max(0, openIssuesRaw - openPrCount) : null;
+  let openIssues = null;
+  if (ownIssuesRes.ok && Array.isArray(ownIssuesRes.data)) {
+    openIssues = ownIssuesRes.data.filter(
+      (i) => !i.pull_request && !(Array.isArray(i.labels) && i.labels.some((l) => l?.name === 'monitor')),
+    ).length;
+  } else if (ownRepoRes.ok) {
+    const openIssuesRaw = Number(ownRepoRes.data?.open_issues_count ?? 0);
+    openIssues = Math.max(0, openIssuesRaw - openPrCount);
+  }
 
   const report = {
     checkedAt: new Date().toISOString(),
