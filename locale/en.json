@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Supervisor Whip",
-    "description": "Zero-dependency host-only DeepSeek Harness runtime supervisor: an independent supervisor model uses context-aware snapshots (user goal, redacted tool targets/errors, previous notice memory) with automatic zh/en language matching to steer silent or hollow-filler tool loops, elapsed silence, repeated failing doom-loops, and unresolved tool-error turn endings (PASS-capable verification gate). Includes 5 persona presets + custom prompt, optional 0-token tier-1 escalation, optional subagent doom-loop watchdog, live .volatile() Settings UI forms, and strict per-turn anti-race cancellation."
+    "description": "Zero-dependency host-only DeepSeek Harness runtime supervisor: context-aware bilingual nudges for silent tool loops, doom-loops, and premature wrap-ups. Adds goal/acceptance checks, user alerts when nudges fail, optional loop pause-for-decision, subagent/delegated-work tracking, and a first-class 0-token local-rule mode with live .volatile() Settings forms."
   }
 }

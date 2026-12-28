@@ -21,5 +21,11 @@
         ignoreFillerText: true
         doomLoopThreshold: 3
         verifyOnToolError: true
+        verifyGoalOnTurnEnd: true
+        acceptanceCriteria: ""
+        alertUserOnGiveUp: true
+        loopEscalation: steer          # steer | ask-user
+        localRuleMode: false           # true = 0-token local rules, never call supervisor LLM
         watchSubagents: false
+        watchDelegatedWork: true
         timeoutMs: 15000

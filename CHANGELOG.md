@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.4.0 — 2026-12-28
+
+Expands practical supervision coverage while keeping full backward compatibility with existing configs and `engines.dsh` (`>=0.3.0-rc.2 <0.5.0-0`).
+
+### Goal / Acceptance Wrap-up Gate
+- **`verifyGoalOnTurnEnd` (default `true`)**: before accepting a textual turn close, checks the user goal, DSH `goal/change` / `goal/changed` snapshots, `todo/write` items, config `acceptanceCriteria`, and conversation checklists so premature "all done" claims are sent back.
+- **PASS-capable and fail-open**: honest remaining-work reports pass; supervisor timeout/error never blocks the turn.
+- **`acceptanceCriteria`**: optional explicit checklist in plugin config.
+
+### User Alerts & Optional Loop Pause
+- **`alertUserOnGiveUp` (default `true`)**: when consecutive nudges fail or the doom-loop circuit-breaker trips, injects a visible `notice` (via `agent.inject()` when available, otherwise `agent.steer()`), logs a warning, and emits `whip-supervisor/alert`.
+- **`loopEscalation`: `'steer' | 'ask-user'` (default `'steer'`)**: optional pause that asks the user through `ctx.userQuestions.ask()`; falls back to the existing steer path when the service is unavailable. Subagent and `side` sessions never open a user question.
+
+### Subagent / Multi-agent Supervision
+- **`watchSubagents`**: still default `false`; when enabled, also intercepts silent subagent wrap-ups and tells the child to report findings/blockers to the parent (never asks a subagent to talk to the user).
+- **`watchDelegatedWork` (default `true`)**: parent wrap-up flags unfinished `subagent/start` children, `job/registered` jobs, and `team/task` items until the matching `subagent/end` / `job/settled` / completed task arrives.
+
+### First-class 0-token Local-rule Mode
+- **`localRuleMode` (default `false`)**: never calls the supervisor LLM; step/turn/doom-loop/verify/goal decisions use local templates and heuristics. Discoverable in Settings schema, README presets, and the docs playground.
+
+### Docs, Install & Tests
+- README install sections now include `dsh plugin --profile web add dsh-whip-supervisor` alongside existing plugin-manager instructions.
+- Unit tests expanded from 46 to **64**.
+
 ## 0.3.1 — 2026-12-28
 
 Full compatibility and runtime adaptation for **DeepSeek Harness `0.4.0-rc.1`** (Session Format V4) while retaining full backward compatibility with `0.3.x`.

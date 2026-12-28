@@ -1,10 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { apply, buildConfigSchema, DEFAULTS, detectLanguage, inject, isHollowFiller, LANGUAGES, name, PERSONAS } from '../index.js';
+import { apply, buildConfigSchema, collectUnmetWrapupItems, DEFAULTS, detectLanguage, extractAcceptanceCriteria, inject, isHollowFiller, LANGUAGES, looksLikeCompletionClaim, LOOP_ESCALATIONS, name, PERSONAS } from '../index.js';
 
-function makeHarness({ streamImpl, config = {} } = {}) {
+function makeHarness({ streamImpl, config = {}, userQuestions, services = {} } = {}) {
   const handlers = new Map();
   const steered = [];
+  const injected = [];
+  const alerts = [];
   const llmCalls = [];
   const agents = new Map();
   const disposes = [];
@@ -13,6 +15,12 @@ function makeHarness({ streamImpl, config = {} } = {}) {
     logger: { info: (...a) => logs.push(['info', ...a]), warn: (...a) => logs.push(['warn', ...a]), error: (...a) => logs.push(['error', ...a]) },
     effect: (fn) => { const d = fn(); if (typeof d === 'function') disposes.push(d); return d; },
     on: (event, handler) => { if (!handlers.has(event)) handlers.set(event, []); handlers.get(event).push(handler); },
+    emit: (event, payload) => { if (event === 'whip-supervisor/alert') alerts.push(payload); },
+    get: (key) => {
+      if (key === 'userQuestions') return userQuestions;
+      return services[key];
+    },
+    userQuestions,
     llm: {
       stream: (options) => {
         llmCalls.push(options);
@@ -26,6 +34,7 @@ function makeHarness({ streamImpl, config = {} } = {}) {
     session: { id: 's1', header: { id: 's1' } },
     status: 'running',
     steer: (msg) => { steered.push(msg); },
+    inject: (msg) => { injected.push(msg); },
   };
   agents.set('s1', agent);
   const emitSession = (event, targetSession = agent.session) => {
@@ -39,6 +48,9 @@ function makeHarness({ streamImpl, config = {} } = {}) {
   const emitDisposed = (targetAgent = agent) => {
     for (const h of handlers.get('agent/disposed') ?? []) h({ agent: targetAgent });
   };
+  const emitCordis = (event, payload) => {
+    for (const h of handlers.get(event) ?? []) h(payload);
+  };
   const emitPaused = (id, targetAgent = agent) => {
     for (const h of handlers.get('agent/paused') ?? []) h({ agent: targetAgent, id });
   };
@@ -48,7 +60,7 @@ function makeHarness({ streamImpl, config = {} } = {}) {
   const disposePlugin = () => {
     for (const d of disposes) d();
   };
-  return { ctx, agent, agents, steered, llmCalls, logs, emitSession, emitStopping, emitDisposed, emitPaused, emitResumed, disposePlugin };
+  return { ctx, agent, agents, steered, injected, alerts, llmCalls, logs, emitSession, emitStopping, emitDisposed, emitPaused, emitResumed, emitCordis, disposePlugin };
 }
 
 async function* okStream() {
@@ -90,7 +102,16 @@ test('module exports', () => {
   assert.deepEqual(inject, ['agents', 'llm']);
   assert.equal(DEFAULTS.maxWhacksPerTurn, 12);
   assert.equal(DEFAULTS.maxConsecutiveWhacks, 3);
+  assert.equal(DEFAULTS.verifyGoalOnTurnEnd, true);
+  assert.equal(DEFAULTS.alertUserOnGiveUp, true);
+  assert.equal(DEFAULTS.loopEscalation, 'steer');
+  assert.equal(DEFAULTS.localRuleMode, false);
+  assert.equal(DEFAULTS.watchDelegatedWork, true);
+  assert.deepEqual([...LOOP_ESCALATIONS], ['steer', 'ask-user']);
   assert.equal(typeof buildConfigSchema, 'function');
+  assert.equal(typeof extractAcceptanceCriteria, 'function');
+  assert.equal(typeof looksLikeCompletionClaim, 'function');
+  assert.equal(typeof collectUnmetWrapupItems, 'function');
 });
 
 test('step-level: two consecutive tool-only steps trigger supervisor whip with sanitized text and generic system prompt', async () => {
@@ -150,6 +171,10 @@ test('maxConsecutiveWhacks circuit-breaks stubborn silent loops without hitting 
   await h.emitStopping(1);
   assert.equal(h.steered.length, 2);
   assert.equal(h.llmCalls.length, 2);
+  assert.equal(h.injected.length, 1, 'circuit-breaker must alert the user instead of silently giving up');
+  assert.match(h.injected[0].content[0].text, /停止继续催促|stopped intervening/);
+  assert.equal(h.alerts.length, 1);
+  assert.equal(h.alerts[0].reason, 'consecutive');
 });
 
 test('turn-stopping: whips when last assistant message had no text', async () => {
@@ -635,6 +660,8 @@ test('buildConfigSchema defines all configuration keys as volatile with defaults
   assert.deepEqual(schema.dict.language.list.map((n) => n.value), [...LANGUAGES]);
   assert.equal(schema.dict.persona.type, 'union');
   assert.deepEqual(schema.dict.persona.list.map((n) => n.value), [...PERSONAS]);
+  assert.equal(schema.dict.loopEscalation.type, 'union');
+  assert.deepEqual(schema.dict.loopEscalation.list.map((n) => n.value), [...LOOP_ESCALATIONS]);
   assert.equal(buildConfigSchema(null), undefined);
 });
 
@@ -917,12 +944,16 @@ test('watchSubagents enables doom-loop watchdog on subagents without triggering 
   });
   h.agent.session.header = { id: 's1', origin: 'subagent', delegationDepth: 1 };
   h.emitSession({ type: 'turn/start', data: { turn: 1 } });
-  // Silent steps & turn-stopping must NEVER fire for subagents
+  // Silent steps must NEVER ask a subagent to talk to the user; wrap-up is different
   h.emitSession(toolCallStep(1, 1, [{ id: 'sa1', name: 'read', arguments: { file_path: 'a.ts' } }]));
   h.emitSession(toolCallStep(1, 2, [{ id: 'sa2', name: 'read', arguments: { file_path: 'b.ts' } }]));
   await tick();
   await h.emitStopping(1);
-  assert.equal(h.steered.length, 0, 'subagents are never asked to talk to the user');
+  assert.equal(h.steered.length, 1, 'silent subagent wrap-up is intercepted and told to report to the parent');
+  assert.match(h.llmCalls[0].messages[0].content[0].text, /父 Agent|parent agent/);
+  assert.match(h.steered[0].source.summary, /子代理|subagent/i);
+  h.steered.length = 0;
+  h.llmCalls.length = 0;
 
   // 3 consecutive errors DO trigger subagent doom-loop watchdog
   h.emitSession(toolResult('sa1', { isError: true, text: 'ENOENT a.ts' }));
@@ -1166,3 +1197,365 @@ test('DSH 0.4 V4 tool/result role=tool, error.reason excerpt, and origin=rewind 
   assert.match(prompt, /Permission denied reading other\.ts/);
   assert.equal(h.steered.length, 1);
 });
+
+test('extractAcceptanceCriteria parses config lists, markdown checkboxes, and headed checklists', () => {
+  assert.deepEqual(
+    extractAcceptanceCriteria('', 'npm test 通过\nREADME 已更新'),
+    ['npm test 通过', 'README 已更新'],
+  );
+  const fromPrompt = extractAcceptanceCriteria('请修复鉴权。\n验收标准：单测通过、文档同步\n- [ ] 补回归用例', '');
+  assert.ok(fromPrompt.some((item) => item.includes('单测通过')));
+  assert.ok(fromPrompt.some((item) => item.includes('补回归用例')));
+  assert.equal(looksLikeCompletionClaim('全部修改已完成，测试全部通过。'), true);
+  assert.equal(looksLikeCompletionClaim('还在排查失败用例。'), false);
+});
+
+test('verifyGoalOnTurnEnd catches premature completion while DSH goal is still active', async () => {
+  const h = makeHarness({
+    streamImpl: async function* () {
+      yield { type: 'text-delta', text: '目标还没完成，不要宣称收工，请继续完成鉴权修复并汇报剩余项。' };
+      yield { type: 'finish', reason: { kind: 'stop' } };
+    },
+    config: { whipOnToolOnlyStep: false },
+  });
+  h.emitSession({ type: 'turn/start', data: { turn: 1 } });
+  h.emitSession({
+    type: 'goal/change',
+    data: { operation: 'create', goal: { id: 'g1', revision: 1, objective: '修复鉴权测试并让 npm test 通过', phase: 'active', maxGoalRounds: 8 } },
+  });
+  h.emitSession(withText(1, 1, '全部修改已完成，可以收工。'));
+  await h.emitStopping(1);
+  assert.equal(h.llmCalls.length, 1);
+  assert.match(h.llmCalls[0].system, /PASS/);
+  assert.match(h.llmCalls[0].messages[0].content[0].text, /修复鉴权测试/);
+  assert.equal(h.steered.length, 1);
+  assert.match(h.steered[0].source.summary, /验收|goal|acceptance/i);
+});
+
+test('verifyGoalOnTurnEnd PASSes when wrap-up honestly reports remaining work', async () => {
+  const h = makeHarness({
+    streamImpl: async function* () {
+      yield { type: 'text-delta', text: 'PASS' };
+      yield { type: 'finish', reason: { kind: 'stop' } };
+    },
+    config: { whipOnToolOnlyStep: false },
+  });
+  h.emitSession({ type: 'turn/start', data: { turn: 1 } });
+  h.emitSession(userMsg('user', '修复鉴权测试\n验收标准：\n- [ ] npm test 通过\n- [ ] 补回归用例'));
+  h.emitSession(withText(1, 1, 'npm test 尚未通过，回归用例也还没补，我先继续修。'));
+  await h.emitStopping(1);
+  assert.equal(h.llmCalls.length, 1, 'explicit unmet checklist still runs the wrap-up gate');
+  assert.equal(h.steered.length, 0, 'PASS must allow an honest incomplete wrap-up');
+});
+
+test('verifyGoalOnTurnEnd uses config acceptanceCriteria and incomplete todo/write snapshots', async () => {
+  const h = makeHarness({
+    streamImpl: async function* () {
+      yield { type: 'text-delta', text: '待办里还有“补回归用例”没完成，不要直接收尾。' };
+      yield { type: 'finish', reason: { kind: 'stop' } };
+    },
+    config: { whipOnToolOnlyStep: false, acceptanceCriteria: '补回归用例' },
+  });
+  h.emitSession({ type: 'turn/start', data: { turn: 1 } });
+  h.emitSession({ type: 'todo/write', data: { todos: [{ id: 't1', content: '补回归用例', status: 'in_progress' }] } });
+  h.emitSession(withText(1, 1, '代码已经改完。'));
+  await h.emitStopping(1);
+  assert.equal(h.steered.length, 1);
+  assert.match(h.llmCalls[0].messages[0].content[0].text, /补回归用例/);
+});
+
+test('completed DSH goal and finished todos skip goal wrap-up gate', async () => {
+  const h = makeHarness({ streamImpl: okStream, config: { whipOnToolOnlyStep: false } });
+  h.emitSession({ type: 'turn/start', data: { turn: 1 } });
+  h.emitSession({
+    type: 'goal/change',
+    data: { operation: 'complete', goal: { id: 'g1', revision: 2, objective: '修复鉴权测试', phase: 'complete', maxGoalRounds: 8 } },
+  });
+  h.emitSession({ type: 'todo/write', data: { todos: [{ id: 't1', content: '修测试', status: 'completed' }] } });
+  h.emitSession(withText(1, 1, '鉴权测试已修复，npm test 通过。'));
+  await h.emitStopping(1);
+  assert.equal(h.llmCalls.length, 0);
+  assert.equal(h.steered.length, 0);
+});
+
+test('verifyGoalOnTurnEnd=false preserves legacy wrap-up behavior', async () => {
+  const h = makeHarness({
+    streamImpl: okStream,
+    config: { whipOnToolOnlyStep: false, verifyGoalOnTurnEnd: false },
+  });
+  h.emitSession({ type: 'turn/start', data: { turn: 1 } });
+  h.emitSession(userMsg('user', '修复鉴权测试并让 npm test 通过'));
+  h.emitSession(withText(1, 1, '全部修改已完成，可以收工。'));
+  await h.emitStopping(1);
+  assert.equal(h.llmCalls.length, 0);
+  assert.equal(h.steered.length, 0);
+});
+
+test('goal wrap-up gate fails open when supervisor errors', async () => {
+  const h = makeHarness({
+    streamImpl: () => { throw new Error('supervisor offline'); },
+    config: { whipOnToolOnlyStep: false },
+  });
+  h.emitSession({ type: 'turn/start', data: { turn: 1 } });
+  h.emitSession(userMsg('user', '修复鉴权测试并让 npm test 通过'));
+  h.emitSession(withText(1, 1, '全部修改已完成，可以收工。'));
+  await h.emitStopping(1);
+  assert.equal(h.steered.length, 0, 'goal gate must fail open on supervisor outage');
+});
+
+test('localRuleMode never calls the supervisor LLM for step, turn, doom-loop, verify, or goal gates', async () => {
+  const h = makeHarness({
+    streamImpl: okStream,
+    config: { localRuleMode: true, cooldownMs: 0, doomLoopThreshold: 3, whipOnToolOnlyStep: true },
+  });
+  h.emitSession({ type: 'turn/start', data: { turn: 1 } });
+  h.emitSession(toolOnly(1, 1));
+  h.emitSession(toolOnly(1, 2));
+  await tick();
+  assert.equal(h.llmCalls.length, 0);
+  assert.equal(h.steered.length, 1);
+  assert.match(h.steered[0].content[0].text, /已连续 2 步/);
+
+  h.emitSession({ type: 'turn/end', data: { turn: 1 } });
+  h.emitSession({ type: 'turn/start', data: { turn: 2 } });
+  h.emitSession(toolOnly(2, 1));
+  await h.emitStopping(2);
+  assert.equal(h.llmCalls.length, 0);
+  assert.equal(h.steered.length, 2);
+  assert.match(h.steered[1].content[0].text, /还没对用户说过一句话就要结束了/);
+
+  h.emitSession({ type: 'turn/end', data: { turn: 2 } });
+  h.emitSession({ type: 'turn/start', data: { turn: 3 } });
+  for (let step = 1; step <= 3; step++) {
+    h.emitSession(toolCallStep(3, step, [{ name: 'bash', arguments: { command: 'npm test' } }], '再跑一次'));
+    await tick();
+  }
+  assert.equal(h.llmCalls.length, 0);
+  assert.ok(h.steered.length >= 3);
+  assert.match(h.steered.at(-1).content[0].text, /不要再原地重试|Stop retrying/);
+
+  h.emitSession({ type: 'turn/end', data: { turn: 3 } });
+  h.emitSession({ type: 'turn/start', data: { turn: 4 } });
+  h.emitSession(toolCallStep(4, 1, [{ id: 'lv1', name: 'bash', arguments: { command: 'npm test' } }]));
+  h.emitSession(toolResult('lv1', { isError: true, text: 'FAIL' }));
+  h.emitSession(withText(4, 2, '全部修改已完成，代码一切正常。'));
+  await h.emitStopping(4);
+  assert.equal(h.llmCalls.length, 0);
+  assert.match(h.steered.at(-1).content[0].text, /不要宣称完成|Do not claim completion/);
+
+  h.emitSession({ type: 'turn/end', data: { turn: 4 } });
+  h.emitSession({ type: 'turn/start', data: { turn: 5 } });
+  h.emitSession(userMsg('user', '修复鉴权测试并让 npm test 通过'));
+  h.emitSession(withText(5, 1, '全部修改已完成，可以收工。'));
+  await h.emitStopping(5);
+  assert.equal(h.llmCalls.length, 0);
+  assert.match(h.steered.at(-1).content[0].text, /收尾过早|Wrap-up is premature/);
+});
+
+test('localRuleMode verify and goal gates PASS honest remaining-work reports', async () => {
+  const hVerify = makeHarness({
+    streamImpl: okStream,
+    config: { localRuleMode: true, whipOnToolOnlyStep: false },
+  });
+  hVerify.emitSession({ type: 'turn/start', data: { turn: 1 } });
+  hVerify.emitSession(toolCallStep(1, 1, [{ id: 'e1', name: 'bash', arguments: { command: 'npm test' } }]));
+  hVerify.emitSession(toolResult('e1', { isError: true, text: 'FAIL auth' }));
+  hVerify.emitSession(withText(1, 2, 'npm test 仍失败，需要继续修鉴权。'));
+  await hVerify.emitStopping(1);
+  assert.equal(hVerify.llmCalls.length, 0);
+  assert.equal(hVerify.steered.length, 0);
+
+  const hGoal = makeHarness({
+    streamImpl: okStream,
+    config: { localRuleMode: true, whipOnToolOnlyStep: false },
+  });
+  hGoal.emitSession({ type: 'turn/start', data: { turn: 1 } });
+  hGoal.emitSession(userMsg('user', '修复鉴权测试\n- [ ] npm test 通过'));
+  hGoal.emitSession(withText(1, 1, 'npm test 尚未通过，还在修。'));
+  await hGoal.emitStopping(1);
+  assert.equal(hGoal.llmCalls.length, 0);
+  assert.equal(hGoal.steered.length, 0);
+});
+
+test('alertUserOnGiveUp=false keeps circuit-breaker silent', async () => {
+  const h = makeHarness({
+    streamImpl: okStream,
+    config: { cooldownMs: 0, maxConsecutiveWhacks: 2, maxWhacksPerTurn: 10, alertUserOnGiveUp: false },
+  });
+  h.emitSession({ type: 'turn/start', data: { turn: 1 } });
+  for (let step = 1; step <= 8; step++) {
+    h.emitSession(toolOnly(1, step));
+    await tick();
+  }
+  await h.emitStopping(1);
+  assert.equal(h.steered.length, 2);
+  assert.equal(h.injected.length, 0);
+  assert.equal(h.alerts.length, 0);
+});
+
+test('doom-loop circuit-breaker alerts the user once per turn', async () => {
+  const h = makeHarness({
+    streamImpl: okStream,
+    config: { cooldownMs: 0, doomLoopThreshold: 2, maxConsecutiveWhacks: 1, whipOnToolOnlyStep: false },
+  });
+  h.emitSession({ type: 'turn/start', data: { turn: 1 } });
+  h.emitSession(toolCallStep(1, 1, [{ name: 'bash', arguments: { command: 'npm test' } }], '再试一次'));
+  h.emitSession(toolCallStep(1, 2, [{ name: 'bash', arguments: { command: 'npm test' } }], '再试一次'));
+  await tick();
+  assert.equal(h.steered.length, 1);
+  h.emitSession(toolCallStep(1, 3, [{ name: 'bash', arguments: { command: 'npm test' } }], '再试一次'));
+  h.emitSession(toolCallStep(1, 4, [{ name: 'bash', arguments: { command: 'npm test' } }], '再试一次'));
+  await tick();
+  assert.equal(h.injected.length, 1);
+  assert.equal(h.alerts[0].reason, 'doom-loop');
+  h.emitSession(toolCallStep(1, 5, [{ name: 'bash', arguments: { command: 'npm test' } }], '再试一次'));
+  h.emitSession(toolCallStep(1, 6, [{ name: 'bash', arguments: { command: 'npm test' } }], '再试一次'));
+  await tick();
+  assert.equal(h.injected.length, 1, 'same give-up reason must not spam the user');
+});
+
+test('loopEscalation=ask-user pauses through ctx.userQuestions and steers from the answer', async () => {
+  const asked = [];
+  const h = makeHarness({
+    streamImpl: okStream,
+    config: { loopEscalation: 'ask-user', cooldownMs: 0, doomLoopThreshold: 2, whipOnToolOnlyStep: false },
+    userQuestions: {
+      ask: async (request) => {
+        asked.push(request);
+        return { answers: [{ id: 'whip-loop', selected: ['打断并换方案'] }] };
+      },
+    },
+  });
+  h.emitSession({ type: 'turn/start', data: { turn: 1 } });
+  h.emitSession(toolCallStep(1, 1, [{ name: 'bash', arguments: { command: 'npm test' } }], '再试'));
+  h.emitSession(toolCallStep(1, 2, [{ name: 'bash', arguments: { command: 'npm test' } }], '再试'));
+  await tick(40);
+  assert.equal(asked.length, 1);
+  assert.equal(asked[0].questions[0].id, 'whip-loop');
+  assert.equal(h.llmCalls.length, 0, 'ask-user path should not call the supervisor LLM');
+  assert.equal(h.steered.length, 1);
+  assert.match(h.steered[0].content[0].text, /打断这次死循环|break this loop/);
+});
+
+test('loopEscalation=ask-user falls back to steer when userQuestions is unavailable', async () => {
+  const h = makeHarness({
+    streamImpl: okStream,
+    config: { loopEscalation: 'ask-user', cooldownMs: 0, doomLoopThreshold: 2, whipOnToolOnlyStep: false },
+  });
+  h.emitSession({ type: 'turn/start', data: { turn: 1 } });
+  h.emitSession(toolCallStep(1, 1, [{ name: 'bash', arguments: { command: 'npm test' } }], '再试'));
+  h.emitSession(toolCallStep(1, 2, [{ name: 'bash', arguments: { command: 'npm test' } }], '再试'));
+  await tick(40);
+  assert.equal(h.llmCalls.length, 1);
+  assert.equal(h.steered.length, 1);
+});
+
+test('loopEscalation=ask-user honors pause and continue answers', async () => {
+  const hPause = makeHarness({
+    streamImpl: okStream,
+    config: { loopEscalation: 'ask-user', cooldownMs: 0, doomLoopThreshold: 2, whipOnToolOnlyStep: false },
+    userQuestions: { ask: async () => ({ answers: [{ id: 'whip-loop', selected: ['暂停并等我指示'] }] }) },
+  });
+  hPause.emitSession({ type: 'turn/start', data: { turn: 1 } });
+  hPause.emitSession(toolCallStep(1, 1, [{ name: 'bash', arguments: { command: 'npm test' } }], '再试'));
+  hPause.emitSession(toolCallStep(1, 2, [{ name: 'bash', arguments: { command: 'npm test' } }], '再试'));
+  await tick(40);
+  assert.match(hPause.steered[0].content[0].text, /先暂停|asked you to pause/);
+
+  const hSkip = makeHarness({
+    streamImpl: okStream,
+    config: { loopEscalation: 'ask-user', cooldownMs: 0, doomLoopThreshold: 2, whipOnToolOnlyStep: false },
+    userQuestions: { ask: async () => ({ answers: [{ id: 'whip-loop', selected: ['这次先不干预'] }] }) },
+  });
+  hSkip.emitSession({ type: 'turn/start', data: { turn: 1 } });
+  hSkip.emitSession(toolCallStep(1, 1, [{ name: 'bash', arguments: { command: 'npm test' } }], '再试'));
+  hSkip.emitSession(toolCallStep(1, 2, [{ name: 'bash', arguments: { command: 'npm test' } }], '再试'));
+  await tick(40);
+  assert.equal(hSkip.steered.length, 0);
+  assert.equal(hSkip.llmCalls.length, 0);
+});
+
+test('parent wrap-up flags unfinished subagents, jobs, and team tasks until they settle', async () => {
+  const h = makeHarness({
+    streamImpl: async function* () {
+      yield { type: 'text-delta', text: '子代理 child-1 还没结束，不要宣称全部完成。' };
+      yield { type: 'finish', reason: { kind: 'stop' } };
+    },
+    config: { whipOnToolOnlyStep: false, watchDelegatedWork: true },
+  });
+  h.emitSession({ type: 'turn/start', data: { turn: 1 } });
+  h.emitCordis('subagent/start', { id: 'child-1', parentSessionId: 's1' });
+  h.emitSession({ type: 'job/registered', data: { jobId: 'job-9' } });
+  h.emitSession({ type: 'team/task', data: { task: { id: 'task-1', subject: '同步文档', status: 'in_progress' } } });
+  h.emitSession(withText(1, 1, '全部搞定，可以收工。'));
+  await h.emitStopping(1);
+  assert.equal(h.llmCalls.length, 1);
+  const prompt = h.llmCalls[0].messages[0].content[0].text;
+  assert.match(prompt, /child-1/);
+  assert.match(prompt, /job-9/);
+  assert.match(prompt, /同步文档/);
+  assert.equal(h.steered.length, 1);
+
+  const hDone = makeHarness({ streamImpl: okStream, config: { whipOnToolOnlyStep: false } });
+  hDone.emitSession({ type: 'turn/start', data: { turn: 1 } });
+  hDone.emitCordis('subagent/start', { id: 'child-1', parentSessionId: 's1' });
+  hDone.emitCordis('subagent/end', { id: 'child-1', parentSessionId: 's1' });
+  hDone.emitSession({ type: 'job/registered', data: { jobId: 'job-9' } });
+  hDone.emitSession({ type: 'job/settled', data: { jobId: 'job-9' } });
+  hDone.emitSession({ type: 'team/task', data: { task: { id: 'task-1', subject: '同步文档', status: 'completed' } } });
+  hDone.emitSession(withText(1, 1, '子代理与后台任务都已结束，文档也同步完成。'));
+  await hDone.emitStopping(1);
+  assert.equal(hDone.llmCalls.length, 0);
+  assert.equal(hDone.steered.length, 0);
+});
+
+test('watchDelegatedWork=false ignores outstanding children on parent wrap-up', async () => {
+  const h = makeHarness({
+    streamImpl: okStream,
+    config: { whipOnToolOnlyStep: false, watchDelegatedWork: false, verifyGoalOnTurnEnd: true },
+  });
+  h.emitSession({ type: 'turn/start', data: { turn: 1 } });
+  h.emitCordis('subagent/start', { id: 'child-1', parentSessionId: 's1' });
+  h.emitSession(withText(1, 1, '先汇报一下当前进展。'));
+  await h.emitStopping(1);
+  assert.equal(h.llmCalls.length, 0);
+  assert.equal(h.steered.length, 0);
+});
+
+test('goal/changed live event updates wrap-up supervision', async () => {
+  const h = makeHarness({
+    streamImpl: async function* () {
+      yield { type: 'text-delta', text: '目标仍是 active，请继续完成而不是直接收工。' };
+      yield { type: 'finish', reason: { kind: 'stop' } };
+    },
+    config: { whipOnToolOnlyStep: false },
+  });
+  h.emitSession({ type: 'turn/start', data: { turn: 1 } });
+  h.emitCordis('goal/changed', {
+    agent: h.agent,
+    change: { operation: 'create', goal: { objective: '补齐发布说明', phase: 'active' } },
+  });
+  h.emitSession(withText(1, 1, '全部完成。'));
+  await h.emitStopping(1);
+  assert.equal(h.steered.length, 1);
+  assert.match(h.llmCalls[0].messages[0].content[0].text, /补齐发布说明/);
+});
+
+test('side sessions ignore delegated-work tracking and ask-user escalation', async () => {
+  const asked = [];
+  const h = makeHarness({
+    streamImpl: okStream,
+    config: { watchSubagents: true, loopEscalation: 'ask-user', cooldownMs: 0, doomLoopThreshold: 2 },
+    userQuestions: { ask: async (request) => { asked.push(request); return { answers: [] }; } },
+  });
+  h.agent.session.header = { id: 's1', origin: 'side' };
+  h.emitSession({ type: 'turn/start', data: { turn: 1 } });
+  h.emitCordis('subagent/start', { id: 'child-1', parentSessionId: 's1' });
+  h.emitSession(toolCallStep(1, 1, [{ name: 'bash', arguments: { command: 'npm test' } }], '再试'));
+  h.emitSession(toolCallStep(1, 2, [{ name: 'bash', arguments: { command: 'npm test' } }], '再试'));
+  await tick(40);
+  await h.emitStopping(1);
+  assert.equal(asked.length, 0);
+  assert.equal(h.steered.length, 0);
+});
+

@@ -5,7 +5,7 @@
   <p>
     A zero-dependency host-only <a href="https://github.com/deepseek-ai">DeepSeek Harness</a> (DSH) runtime behavioral supervisor —<br />
     combining context-aware snapshots, automatic zh/en language matching, 5 persona presets, anti-filler detection,<br />
-    doom-loop interruption, and PASS-capable turn-end error verification via <code>agent.steer()</code> context notices.
+    doom-loop interruption, goal/acceptance wrap-up checks, user alerts, and a first-class 0-token local-rule mode via <code>agent.steer()</code> notices.
   </p>
   <p>
     <a href="https://www.npmjs.com/package/dsh-whip-supervisor"><img src="https://img.shields.io/npm/v/dsh-whip-supervisor?style=flat-square&amp;logo=npm&amp;logoColor=white&amp;label=npm&amp;labelColor=18181B&amp;color=3A50F2" alt="npm version" /></a>
@@ -43,14 +43,15 @@
 
 ## Why this plugin
 
-| Pain point | What `dsh-whip-supervisor` (`v0.3.1`) does |
+| Pain point | What `dsh-whip-supervisor` (`v0.4.0`) does |
 | :--- | :--- |
 | **Silent tool loops & long blocking commands**<br />Only spinners/tool rows appear, or a single slow `bash` runs for >1 minute | **Step + elapsed-time dual watch**: fires after `silentStepsBeforeWhip` (default `2`) consecutive silent steps **or** once elapsed silence passes `silentMsBeforeWhip` (`60s`) when a tool completes (30s step cooldown) |
 | **Hollow filler phrases bypass naive text checks**<br />Model says `"Let me check."` / `"让我看看"` every step to dodge nudges | **Anti-filler detection (`ignoreFillerText`)**: short transitional phrases paired with tool calls do not reset `silentStreak` and are called out in the supervisor prompt |
 | **Doom-loops / thrashing on repeated errors**<br />Model retries the same failing command 3–5 times while rambling in between | **Doom-loop breaker (`doomLoopThreshold: 3`)**: detects repeated identical tool calls (even with text in between) and consecutive `tool/result` errors, injecting a targeted pivot notice with sanitized error context |
-| **Silent endings OR premature "Done!" after tool failure**<br />Turn closes with zero text, or declares victory after an unresolved test error | **Dual `agent/turn-stopping` guards**: intercepts silent closes immediately; if the last tool failed with an unresolved error, runs a **PASS-capable verification gate** (`PASS` when honestly reported, corrective steer when glossed over; fail-open on supervisor outage) |
-| **Generic repetitive nudges & Chinese-only prompts**<br />Blind prompts repeat the same phrasing and break English sessions | **Context-aware snapshots + auto zh/en + 5 personas**: passes redacted user goal, recent tool targets/errors, previous notice memory & escalation cues; auto-matches prompt language and offers `whip` / `pm` / `gentle` / `strict` / `custom` personas plus optional 0-token tier-1 local taps |
-| **PTC / Code mode masks tools as `run_code` & stuck subagents**<br />Sub-tools are hidden or background subagents loop silently | **PTC & Code sub-tool awareness + optional subagent watchdog**: reads `tool/ptc-dispatch-start` & `tool/code-dispatch-start`; skips `subagent` / `side` by default, or opt into `watchSubagents` to break subagent tool loops only (never asking them to talk to the user) |
+| **Silent endings OR premature "Done!" with unfinished goals**<br />Turn closes with zero text, or declares victory while tests, todos, checklists, or subagents are still open | **Triple `agent/turn-stopping` guards**: intercepts silent closes; runs a PASS-capable error gate; then `verifyGoalOnTurnEnd` checks the user goal, DSH goal/todo snapshots, `acceptanceCriteria`, and delegated work (fail-open on supervisor outage) |
+| **Generic repetitive nudges, Chinese-only prompts, or token cost**<br />Blind prompts repeat themselves, break English sessions, or spend extra supervisor tokens | **Context snapshots + auto zh/en + 5 personas + first-class 0-token mode**: redacted goal/error memory, auto language matching, and `localRuleMode: true` to run every nudge and wrap-up check locally with zero supervisor LLM calls |
+| **PTC / Code mode masks tools as `run_code` & unfinished delegated work**<br />Sub-tools are hidden, subagents wrap up silently, or the parent closes while children/jobs/team tasks are still open | **PTC sub-tool awareness + subagent/delegated-work watch**: `watchSubagents` breaks child loops and silent wrap-ups (report back to the parent only); `watchDelegatedWork` flags unfinished `subagent` / `job` / `team/task` items on parent wrap-up |
+| **Supervisor silently gives up after failed nudges**<br />The user never learns that intervention stopped | **User alerts + optional loop pause**: `alertUserOnGiveUp` injects a visible notice and emits `whip-supervisor/alert`; `loopEscalation: ask-user` pauses through `ctx.userQuestions.ask()` so the user can break, pause, or continue |
 
 ---
 
@@ -65,7 +66,8 @@
 
 - **Step + time silence watch & anti-filler** — listens to `user/message`, `assistant/message`, `tool/call`, `tool/result`, `tool/ptc-dispatch-start`, and `tool/code-dispatch-start` on `session/event`. Substantive visible text immediately resets `silentStreak` and `consecutiveWhacks` (and aborts stale in-flight step calls). Short hollow filler paired with tool calls does not reset silence when `ignoreFillerText: true`. Triggers once `silentStepsBeforeWhip` (`2`) is reached or `silentMsBeforeWhip` (`60000ms`) elapses after a slow tool completes (throttled by `cooldownMs: 30000`).
 - **Doom-loop breaker** — interrupts `doomLoopThreshold` (`3`) repeated identical non-empty tool calls or `3` consecutive `tool/result` errors, even if the model emitted visible text between retries; any successful `tool/result` resets `errorStreak`.
-- **Dual turn-stopping guards** — hooks `agent/turn-stopping` (never throttled by `cooldownMs`). Silent final messages are caught immediately; if the final message has text yet the last tool failed and remains unresolved (`verifyOnToolError: true`), a PASS-capable supervisor check verifies whether the model honestly reported the failure (`PASS`) or falsely claimed completion (strictly fail-open on supervisor failure).
+- **Triple turn-stopping guards** — hooks `agent/turn-stopping` (never throttled by `cooldownMs`). Silent final messages are caught immediately; unresolved tool errors run a PASS-capable gate; `verifyGoalOnTurnEnd` then checks the user goal, `goal/change`, `todo/write`, `acceptanceCriteria`, conversation checklists, and unfinished delegated work (`PASS` allows close; supervisor failure fails open).
+- **Give-up alerts & optional loop pause** — after `maxConsecutiveWhacks` or a doom-loop circuit-breaker, the plugin injects a visible user notice and emits `whip-supervisor/alert`. `loopEscalation: ask-user` prefers `ctx.userQuestions.ask()` and falls back to steer when that service is missing.
 - **Context-aware bilingual prompts, personas & tiered escalation** — `contextAware: true` feeds sanitized user intent, recent tool targets (with automatic redaction of `Bearer`, `sk-`, `ghp_`, `API_KEY=...`), error excerpts, and previous notice memory. `language: auto` matches English or Chinese prompts automatically; `tieredEscalation: true` serves the 1st consecutive step nudge from a 0ms / 0-token local template before escalating to the supervisor LLM.
 - **Mid-turn human steer reset & compliance telemetry** — mid-turn human `user/message` steers refresh quotas and goal context; `turn/end` logs a one-line compliance summary whenever whips occurred.
 
@@ -111,6 +113,12 @@ Choose any source from the DSH plugin manager or **Plugins panel → Add plugin*
 plugin_manager({ action: "install_bundle", target: "dsh-whip-supervisor", enabled: true })
 ```
 
+Or install into the web profile from a terminal:
+
+```bash
+dsh plugin --profile web add dsh-whip-supervisor
+```
+
 **2. Directly from GitHub**
 
 ```text
@@ -135,7 +143,7 @@ plugin_manager({ action: "install_bundle", target: "/path/to/dsh-whip-supervisor
 
 ## Configuration
 
-The plugin exports a Schemastery `Config` schema (all 26 fields `.volatile()`, with native `language` and `persona` dropdown enums) for live editing in the **DeepSeek Harness Settings UI**, or declarative overrides in your profile's `cordis.patch.yml`:
+The plugin exports a Schemastery `Config` schema (all 32 fields `.volatile()`, with native `language` / `persona` / `loopEscalation` dropdown enums) for live editing in the **DeepSeek Harness Settings UI**, or declarative overrides in your profile's `cordis.patch.yml`:
 
 > [!IMPORTANT]
 > When overriding the default row in your profile's `cordis.patch.yml` with a matching `id: dsh-whip-supervisor`, **the override replaces the entire `config` object**.
@@ -164,16 +172,37 @@ The plugin exports a Schemastery `Config` schema (all 26 fields `.volatile()`, w
     ignoreFillerText: true
     doomLoopThreshold: 3
     verifyOnToolError: true
+    verifyGoalOnTurnEnd: true
+    acceptanceCriteria: ""
+    alertUserOnGiveUp: true
+    loopEscalation: steer          # steer | ask-user
+    localRuleMode: false           # true = fully local 0-token rules, never call the supervisor LLM
     watchSubagents: false
+    watchDelegatedWork: true
     maxNudgeChars: 140
 ```
 
 ### Ready-to-use presets
 
 <details>
-<summary><strong>Expand 4 ready-to-use presets (PM low-cost tiered / Gentle / Guardrails-only / Custom gateway)</strong></summary>
+<summary><strong>Expand 5 ready-to-use presets (0-token local rules / PM low-cost tiered / Gentle / Guardrails-only / Custom gateway)</strong></summary>
 
 <br />
+
+**Pure local-rule 0-token mode (no supervisor LLM calls)**
+
+```yaml
+- id: dsh-whip-supervisor
+  name: dsh-whip-supervisor
+  config:
+    enabled: true
+    localRuleMode: true
+    language: auto
+    verifyOnToolError: true
+    verifyGoalOnTurnEnd: true
+    alertUserOnGiveUp: true
+    doomLoopThreshold: 3
+```
 
 **Pragmatic Tech Lead + 0-token first tap**
 
@@ -245,7 +274,7 @@ The plugin exports a Schemastery `Config` schema (all 26 fields `.volatile()`, w
 
 </details>
 
-### Options reference (all 26 fields `.volatile()`)
+### Options reference (all 32 fields `.volatile()`)
 
 | Option | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
@@ -270,7 +299,13 @@ The plugin exports a Schemastery `Config` schema (all 26 fields `.volatile()`, w
 | `ignoreFillerText` | `boolean` | `true` | Prevent short hollow filler paired with tool calls from resetting `silentStreak` |
 | `doomLoopThreshold` | `number` | `3` | Repeated identical tool calls or consecutive tool errors before interrupting (`0` disables) |
 | `verifyOnToolError` | `boolean` | `true` | Run PASS-capable turn-end verification gate if the last tool ended in error (fail-open) |
-| `watchSubagents` | `boolean` | `false` | Optional doom-loop watchdog for subagents (never asks subagents to talk to the user) |
+| `verifyGoalOnTurnEnd` | `boolean` | `true` | Check user goal, DSH goal/todo snapshots, acceptance criteria, and unfinished delegated work at wrap-up (fail-open) |
+| `acceptanceCriteria` | `string` | `""` | Optional explicit acceptance criteria / checklist (newline, semicolon, or list items) |
+| `alertUserOnGiveUp` | `boolean` | `true` | Notify the user when consecutive nudges fail or a loop circuit-breaker trips; also emits `whip-supervisor/alert` |
+| `loopEscalation` | `"steer" \| "ask-user"` | `"steer"` | Doom-loop escalation: default steer, or `ask-user` to pause through DSH `userQuestions` |
+| `localRuleMode` | `boolean` | `false` | First-class 0-token local-rule mode: never call the supervisor LLM |
+| `watchSubagents` | `boolean` | `false` | Optional subagent supervision (break loops and silent wrap-ups; never asks subagents to talk to the user) |
+| `watchDelegatedWork` | `boolean` | `true` | On parent wrap-up, flag unfinished subagents, jobs, and team tasks |
 | `maxNudgeChars` | `number` | `140` | Max sanitized nudge length (min `10`) |
 | `fallbackStep` | `string` | Built-in bilingual | Static fallback for step nudge failures (auto-matches zh/en when left at default) |
 | `fallbackTurn` | `string` | Built-in bilingual | Static fallback for silent turn-end failures (auto-matches zh/en when left at default) |
@@ -287,7 +322,7 @@ Six built-in guardrails keep the plugin non-intrusive, private, and rock-solid:
 - **Prompt hygiene & secret redaction** — strips control chars/newlines/backticks and automatically redacts `Bearer`, `sk-*`, `ghp_*`, and `*API_KEY=*` patterns before feeding snippets to the supervisor.
 - **Strict session isolation & fail-open verification** — ignores `side` sessions unconditionally and skips `subagent` sessions by default (`watchSubagents: true` enables doom-loop breaking only); `verifyOnToolError` strictly fails open if the supervisor errors or times out.
 - **Automatic memory cleanup & fallback** — listens to `agent/disposed` to evict session state and pending goals; auto-retries once without `reasoningEffort` on `UNSUPPORTED_REASONING_EFFORT`; falls back cleanly to static lines on failure.
-- **Live Settings UI & zero runtime deps** — all 26 schema keys are `.volatile()` for instant hot updates; single-file plain ESM with zero external runtime dependencies.
+- **Live Settings UI & zero runtime deps** — all 32 schema keys are `.volatile()` for instant hot updates; single-file plain ESM with zero external runtime dependencies.
 
 ---
 
@@ -300,7 +335,7 @@ npm test
 # or: node --test test/index.test.mjs
 ```
 
-All **46 unit tests** cover:
+All **64 unit tests** cover:
 - Module exports & Schemastery `buildConfigSchema` (26 `.volatile()` fields + `z.union` / `z.const` enums)
 - Step-level silence triggers, substantive text resets across long turns, `maxConsecutiveWhacks` circuit-breaking, `maxWhacksPerTurn`, and `cooldownMs` boundaries
 - `agent/turn-stopping` silent interception, hook signal abort races, `turn/end`, superseded `turn/start`, mid-flight visible text cancellation, and `agent/disposed` state eviction
@@ -312,6 +347,7 @@ All **46 unit tests** cover:
 - DSH `0.4.0-rc.1` coverage: `agent/paused` / `agent/resumed` pause-aware silence timer, `assistant/message` `interrupted: true` skip, inner PTC error preservation across clean outer `run_code`, `BOOKKEEPING_TOOLS` & `WAIT_POLL_TOOLS` repeat exemptions, V4 `tool/result` (`role: "tool"`, `error.reason`), and `origin: "rewind"` sessions
 - `verifyOnToolError` gate (catches false completion, passes on `PASS`, fails open on error, skips resolved errors)
 - Optional `watchSubagents` doom-loop watchdog & unconditional `side` isolation, turn compliance telemetry, and `UNSUPPORTED_REASONING_EFFORT` automatic retry
+- Goal/acceptance wrap-up gate (`verifyGoalOnTurnEnd`), give-up user alerts, `loopEscalation: ask-user`, delegated-work tracking, and fully local `localRuleMode`
 
 <details>
 <summary><strong>Repository layout</strong></summary>
@@ -321,7 +357,7 @@ dsh-whip-supervisor/
 ├── index.js              # Host-only plugin core (plain ESM, zero runtime deps)
 ├── cordis.patch.yml      # Bundle default config patch
 ├── locale/               # DSH storefront metadata (zh.json / en.json)
-├── test/index.test.mjs   # 46 native Node unit tests
+├── test/index.test.mjs   # 64 native Node unit tests
 ├── scripts/              # DSH compatibility & marketplace monitor script
 ├── docs/                 # GitHub Pages showcase site & YAML config builder
 ├── assets/               # Storefront icon & dual-theme README visuals

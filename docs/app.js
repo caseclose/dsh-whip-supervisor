@@ -7,10 +7,10 @@ const I18N = {
     navBuilder: '配置生成',
     navSafety: '安全阀',
     navStar: '点个 Star',
-    eyebrow: 'Host-only DeepSeek Harness 插件 · v0.3.1 · 1.6k+ 下载',
+    eyebrow: 'Host-only DeepSeek Harness 插件 · v0.4.0 · 1.6k+ 下载',
     pillDownloads: '1.6k+ 下载',
     heroTitle: '沉默调工具、死循环、假完工？<br /><span class="accent">让独立监工模型现场纠偏</span>',
-    heroSub: '零依赖 Host-only 运行时行为监工：结合上下文现场快照（脱敏用户目标、工具路径/报错与历史催促记忆）与中英双语自动匹配，在主模型沉默/敷衍水话、陷入重复报错死循环或带着未解决报错草率收尾时，通过 <code>agent.steer()</code> 注入精准 <code>notice</code>——5 种人设预设、0-token 一级梯度提醒、全字段 <code>.volatile()</code> 设置页热改。',
+    heroSub: '零依赖 Host-only 运行时行为监工：结合上下文现场快照与中英双语自动匹配，在主模型沉默、死循环、报错或目标验收草率收尾时注入精准 <code>notice</code>。支持催促失败用户提醒、可选死循环暂停询问、子代理/委派工作盯梢，以及一等公民 <code>localRuleMode</code> 0-token 本地规则模式。',
     ctaInstall: '立即安装插件',
     ctaStar: 'GitHub 点个 Star',
     ctaBuilder: '可视化生成配置',
@@ -60,6 +60,7 @@ const I18N = {
     builderTitle: '可视化配置生成器',
     builderSub: '挑选预设或自由调整人设、语言与各项护栏阈值，一键复制粘贴到 profile 的 <code>cordis.patch.yml</code>（或在 DSH 插件设置页表单直接热改）。',
     presetDefault: '标准默认',
+    presetLocalRules: '纯本地 0-token',
     presetPmTiered: 'PM 省钱梯度',
     presetGentle: '温和提醒',
     presetTurnOnly: '仅收尾与死循环',
@@ -69,12 +70,17 @@ const I18N = {
     lblFiller: '反敷衍水话检测',
     lblVerify: '报错收尾 PASS 验收',
     lblTiered: '0-token 一级本地提醒',
-    lblSubagent: '子代理死循环看门狗',
+    lblLocalRules: '纯本地规则 0-token 模式',
+    lblGoal: '目标/验收收尾核对',
+    lblAlert: '催促失败时提醒用户',
+    lblAskUser: '死循环时暂停询问用户',
+    lblSubagent: '子代理督导',
+    lblDelegated: '委派工作收尾核对',
     btnCopyYaml: '复制 YAML',
     yamlWarn: '提示：按相同 id 覆盖配置时，会整体替换 config 对象，请保留完整字段。',
     safetyKicker: 'Safety Valves',
     safetyTitle: '六道安全阀，绝不抽疯、绝不串轮、绝不漏密钥',
-    safetySub: '单文件纯 ESM，零运行时依赖，配套 46 项 Node 原生单元测试与 GitHub Actions 持续验证。',
+    safetySub: '单文件纯 ESM，零运行时依赖，配套 64 项 Node 原生单元测试与 GitHub Actions 持续验证。',
     sf1T: '双层频次与并发限制',
     sf1D: '连续无效 <code>maxConsecutiveWhacks</code>（3）次熔断、实质开口即重置；单轮硬上限 <code>12</code>，步级/死循环受 <code>cooldownMs</code> 约束，单会话单并发。',
     sf2T: '严格隔离与 Fail-open 验收',
@@ -86,7 +92,7 @@ const I18N = {
     sf5T: '会话销毁零泄漏与兜底',
     sf5D: '监听 <code>agent/disposed</code> 清理状态与待消费目标；监督报错或超时自动回退匹配当前语言的内置静态文案，永不抛错。',
     sf6T: '全字段热改与零依赖',
-    sf6D: '26 项配置全部支持 <code>.volatile()</code> 设置页实时热改与下拉枚举；整个核心仅一个纯 ESM 文件，零运行时依赖。',
+    sf6D: '32 项配置全部支持 <code>.volatile()</code> 设置页实时热改与下拉枚举；整个核心仅一个纯 ESM 文件，零运行时依赖。',
     footerCopy: 'MIT License © caseclose',
     starBannerTitle: '替你管住了闷头干活或原地打转的主模型？',
     starBannerSub: '欢迎去 GitHub 点个 Star，支持后续适配与更多 DeepSeek Harness 效率插件。',
@@ -102,10 +108,10 @@ const I18N = {
     navBuilder: 'Config Builder',
     navSafety: 'Safety',
     navStar: 'Star',
-    eyebrow: 'Host-only DeepSeek Harness Plugin · v0.3.1 · 1.6k+ downloads',
+    eyebrow: 'Host-only DeepSeek Harness Plugin · v0.4.0 · 1.6k+ downloads',
     pillDownloads: '1.6k+ downloads',
     heroTitle: 'Silent loops, thrashing, or false "Done!"?<br /><span class="accent">Let a supervisor steer it back on track</span>',
-    heroSub: 'Zero-dependency host-only runtime behavioral supervisor: pairs context-aware field snapshots (redacted user goal, tool targets/errors, previous notice memory) with auto zh/en matching to steer silent or hollow-filler loops, repeated failing doom-loops, and unresolved tool-error endings — 5 personas, optional 0-token tier-1 taps, all 26 fields <code>.volatile()</code> live in DSH Settings.',
+    heroSub: 'Zero-dependency host-only runtime behavioral supervisor with context snapshots and auto zh/en matching. Catches silent loops, doom-loops, and premature wrap-ups, then adds user alerts, optional loop pause, delegated-work tracking, and first-class <code>localRuleMode</code> 0-token local rules.',
     ctaInstall: 'Install Plugin',
     ctaStar: 'Star on GitHub',
     ctaBuilder: 'Open Config Builder',
@@ -155,6 +161,7 @@ const I18N = {
     builderTitle: 'Interactive config builder',
     builderSub: 'Pick a preset or fine-tune persona, language, and guard thresholds, then copy straight into <code>cordis.patch.yml</code> (or edit live in DSH Settings UI).',
     presetDefault: 'Default',
+    presetLocalRules: '0-Token Local Rules',
     presetPmTiered: 'PM 0-Token Tiered',
     presetGentle: 'Gentle',
     presetTurnOnly: 'Guardrails Only',
@@ -164,12 +171,17 @@ const I18N = {
     lblFiller: 'Anti-filler detection',
     lblVerify: 'PASS error verify gate',
     lblTiered: '0-token tier-1 local tap',
-    lblSubagent: 'Subagent loop watchdog',
+    lblLocalRules: 'Pure local-rule 0-token mode',
+    lblGoal: 'Goal / acceptance wrap-up check',
+    lblAlert: 'Alert user when nudges fail',
+    lblAskUser: 'Pause and ask user on loops',
+    lblSubagent: 'Subagent supervision',
+    lblDelegated: 'Delegated-work wrap-up check',
     btnCopyYaml: 'Copy YAML',
     yamlWarn: 'Note: overriding by matching id replaces the entire config object — keep all options you need.',
     safetyKicker: 'Safety Valves',
     safetyTitle: 'Six guardrails built in from day one',
-    safetySub: 'Plain single-file ESM, zero runtime dependencies, backed by 46 native Node unit tests on GitHub Actions.',
+    safetySub: 'Plain single-file ESM, zero runtime dependencies, backed by 64 native Node unit tests on GitHub Actions.',
     sf1T: 'Two-tier rate & concurrency caps',
     sf1D: 'Circuit-breaks after <code>maxConsecutiveWhacks</code> (3) silent nudges, resets on substantive text, caps at <code>12</code> per turn, <code>cooldownMs</code> on step/doom-loop, 1 in-flight per session.',
     sf2T: 'Strict isolation & fail-open gate',
@@ -181,7 +193,7 @@ const I18N = {
     sf5T: 'Zero-leak disposal & fallback',
     sf5D: 'Listens to <code>agent/disposed</code> to evict state and pending goals; errors or timeouts fall back to language-matched static lines.',
     sf6T: 'Live Settings UI & 0 runtime deps',
-    sf6D: 'All 26 schema keys use <code>.volatile()</code> with native dropdown enums for instant hot edits; single-file ESM with zero runtime deps.',
+    sf6D: 'All 32 schema keys use <code>.volatile()</code> with native dropdown enums for instant hot edits; single-file ESM with zero runtime deps.',
     footerCopy: 'MIT License © caseclose',
     starBannerTitle: 'Did it keep your agent honest and out of doom-loops?',
     starBannerSub: 'Drop a Star on GitHub to support future updates and more DeepSeek Harness plugins.',
@@ -291,17 +303,19 @@ const SCENES = {
 };
 
 const INSTALL_CMDS = {
+  cli: 'dsh plugin --profile web add dsh-whip-supervisor',
   npm: 'plugin_manager({ action: "install_bundle", target: "dsh-whip-supervisor", enabled: true })',
   github: 'plugin_manager({ action: "install_bundle", target: "github:caseclose/dsh-whip-supervisor", enabled: true })',
   local: 'plugin_manager({ action: "install_bundle", target: "/path/to/dsh-whip-supervisor", enabled: true })',
 };
 
 const PRESETS = {
-  default: { provider: 'deepseek-account', model: 'deepseek-flash', language: 'auto', persona: 'whip', effort: 'off', silent: 2, silentMs: 60000, doom: 3, maxWhacks: 12, maxConsec: 3, cooldown: 30000, timeout: 15000, maxChars: 140, stepWhip: true, context: true, filler: true, verify: true, tiered: false, subagent: false },
-  pmTiered: { provider: 'deepseek-account', model: 'deepseek-flash', language: 'auto', persona: 'pm', effort: 'off', silent: 2, silentMs: 60000, doom: 3, maxWhacks: 12, maxConsec: 3, cooldown: 30000, timeout: 15000, maxChars: 140, stepWhip: true, context: true, filler: true, verify: true, tiered: true, subagent: false },
-  gentle: { provider: 'deepseek-account', model: 'deepseek-flash', language: 'auto', persona: 'gentle', effort: 'off', silent: 3, silentMs: 90000, doom: 3, maxWhacks: 3, maxConsec: 2, cooldown: 60000, timeout: 15000, maxChars: 140, stepWhip: true, context: true, filler: true, verify: true, tiered: false, subagent: false },
-  turnOnly: { provider: 'deepseek-account', model: 'deepseek-flash', language: 'auto', persona: 'whip', effort: 'off', silent: 2, silentMs: 0, doom: 3, maxWhacks: 4, maxConsec: 2, cooldown: 30000, timeout: 15000, maxChars: 140, stepWhip: false, context: true, filler: true, verify: true, tiered: false, subagent: false },
-  gateway: { provider: 'my-gateway', model: 'fast-chat-model', language: 'auto', persona: 'whip', effort: '', silent: 2, silentMs: 60000, doom: 3, maxWhacks: 12, maxConsec: 3, cooldown: 30000, timeout: 12000, maxChars: 140, stepWhip: true, context: true, filler: true, verify: true, tiered: false, subagent: false },
+  default: { provider: 'deepseek-account', model: 'deepseek-flash', language: 'auto', persona: 'whip', effort: 'off', silent: 2, silentMs: 60000, doom: 3, maxWhacks: 12, maxConsec: 3, cooldown: 30000, timeout: 15000, maxChars: 140, stepWhip: true, context: true, filler: true, verify: true, tiered: false, localRules: false, goal: true, alert: true, askUser: false, subagent: false, delegated: true },
+  localRules: { provider: 'deepseek-account', model: 'deepseek-flash', language: 'auto', persona: 'whip', effort: 'off', silent: 2, silentMs: 60000, doom: 3, maxWhacks: 12, maxConsec: 3, cooldown: 30000, timeout: 15000, maxChars: 140, stepWhip: true, context: true, filler: true, verify: true, tiered: false, localRules: true, goal: true, alert: true, askUser: false, subagent: false, delegated: true },
+  pmTiered: { provider: 'deepseek-account', model: 'deepseek-flash', language: 'auto', persona: 'pm', effort: 'off', silent: 2, silentMs: 60000, doom: 3, maxWhacks: 12, maxConsec: 3, cooldown: 30000, timeout: 15000, maxChars: 140, stepWhip: true, context: true, filler: true, verify: true, tiered: true, localRules: false, goal: true, alert: true, askUser: false, subagent: false, delegated: true },
+  gentle: { provider: 'deepseek-account', model: 'deepseek-flash', language: 'auto', persona: 'gentle', effort: 'off', silent: 3, silentMs: 90000, doom: 3, maxWhacks: 3, maxConsec: 2, cooldown: 60000, timeout: 15000, maxChars: 140, stepWhip: true, context: true, filler: true, verify: true, tiered: false, localRules: false, goal: true, alert: true, askUser: false, subagent: false, delegated: true },
+  turnOnly: { provider: 'deepseek-account', model: 'deepseek-flash', language: 'auto', persona: 'whip', effort: 'off', silent: 2, silentMs: 0, doom: 3, maxWhacks: 4, maxConsec: 2, cooldown: 30000, timeout: 15000, maxChars: 140, stepWhip: false, context: true, filler: true, verify: true, tiered: false, localRules: false, goal: true, alert: true, askUser: false, subagent: false, delegated: true },
+  gateway: { provider: 'my-gateway', model: 'fast-chat-model', language: 'auto', persona: 'whip', effort: '', silent: 2, silentMs: 60000, doom: 3, maxWhacks: 12, maxConsec: 3, cooldown: 30000, timeout: 12000, maxChars: 140, stepWhip: true, context: true, filler: true, verify: true, tiered: false, localRules: false, goal: true, alert: true, askUser: false, subagent: false, delegated: true },
 };
 
 const params = new URLSearchParams(location.search);
@@ -310,7 +324,7 @@ let currentScene = 'step';
 let simIndex = 0;
 let simTimer = null;
 let activePipe = 0;
-let activeInstall = 'npm';
+let activeInstall = 'cli';
 
 const $ = (id) => document.getElementById(id);
 
@@ -432,7 +446,12 @@ function renderYaml() {
   const filler = $('cfgFiller').checked;
   const verify = $('cfgVerify').checked;
   const tiered = $('cfgTiered').checked;
+  const localRules = $('cfgLocalRules').checked;
+  const goal = $('cfgGoal').checked;
+  const alert = $('cfgAlert').checked;
+  const askUser = $('cfgAskUser').checked;
   const subagent = $('cfgSubagent').checked;
+  const delegated = $('cfgDelegated').checked;
 
   $('vSilent').textContent = silent;
   $('vSilentMs').textContent = silentMs;
@@ -467,7 +486,13 @@ function renderYaml() {
     `    ignoreFillerText: ${filler}`,
     `    doomLoopThreshold: ${doom}`,
     `    verifyOnToolError: ${verify}`,
+    `    verifyGoalOnTurnEnd: ${goal}`,
+    '    acceptanceCriteria: ""',
+    `    alertUserOnGiveUp: ${alert}`,
+    `    loopEscalation: ${askUser ? 'ask-user' : 'steer'}`,
+    `    localRuleMode: ${localRules}`,
     `    watchSubagents: ${subagent}`,
+    `    watchDelegatedWork: ${delegated}`,
     `    maxNudgeChars: ${maxChars}`,
   ];
   $('yamlOut').textContent = lines.join('\n');
@@ -494,7 +519,12 @@ function applyPreset(key) {
   $('cfgFiller').checked = p.filler;
   $('cfgVerify').checked = p.verify;
   $('cfgTiered').checked = p.tiered;
+  $('cfgLocalRules').checked = p.localRules;
+  $('cfgGoal').checked = p.goal;
+  $('cfgAlert').checked = p.alert;
+  $('cfgAskUser').checked = p.askUser;
   $('cfgSubagent').checked = p.subagent;
+  $('cfgDelegated').checked = p.delegated;
   document.querySelectorAll('.preset-btn').forEach((b) => b.classList.toggle('active', b.dataset.preset === key));
   renderYaml();
 }
@@ -570,7 +600,7 @@ document.querySelectorAll('.preset-btn').forEach((btn) => {
   'cfgProvider', 'cfgModel', 'cfgLanguage', 'cfgPersona', 'cfgEffort',
   'cfgSilent', 'cfgSilentMs', 'cfgDoom', 'cfgMaxWhacks', 'cfgMaxConsec',
   'cfgCooldown', 'cfgTimeout', 'cfgMaxChars',
-  'cfgStepWhip', 'cfgContext', 'cfgFiller', 'cfgVerify', 'cfgTiered', 'cfgSubagent',
+  'cfgStepWhip', 'cfgContext', 'cfgFiller', 'cfgVerify', 'cfgTiered', 'cfgLocalRules', 'cfgGoal', 'cfgAlert', 'cfgAskUser', 'cfgSubagent', 'cfgDelegated',
 ].forEach((id) => {
   const el = $(id);
   const onChange = () => {

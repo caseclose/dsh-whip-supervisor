@@ -1,8 +1,8 @@
 /**
  * dsh-whip-supervisor — Host-only DeepSeek Harness plugin.
  *
- * Watches main-agent sessions (and optionally subagents in doom-loop watchdog
- * mode) and uses an independent supervisor model ("监工") to inject concise,
+ * Watches main-agent sessions (and optionally subagents) and uses an
+ * independent supervisor model ("监工") to inject concise,
  * context-aware one-line notices via agent.steer() when the main model:
  *
  *   1. step-level silence — emits N consecutive tool-only / hollow-filler steps
@@ -13,7 +13,18 @@
  *      (agent/turn-stopping; never blocked by the step cooldown);
  *   4. unverified error finish — attempts to finish after an unresolved tool
  *      error; a PASS-capable supervisor gate checks whether the model honestly
- *      reported the failure or falsely claimed completion (fail-open).
+ *      reported the failure or falsely claimed completion (fail-open);
+ *   5. goal / acceptance-criteria wrap-up — before accepting a textual close,
+ *      checks DSH goal/todo/team snapshots, config criteria, and conversation
+ *      checklists so premature "all done" claims are sent back;
+ *   6. delegated-work wrap-up — tracks subagent/start|end, job/registered|
+ *      settled, wait_agent, and team/task so a parent cannot silently drop
+ *      unfinished children.
+ *
+ * Also alerts the user (notice + whip-supervisor/alert) when consecutive
+ * nudges or the loop circuit-breaker give up, optionally pauses a detected
+ * loop via ctx.userQuestions.ask(), and offers a first-class 0-token
+ * localRuleMode that never calls the supervisor LLM.
  *
  * Supports automatic zh/en language matching, configurable persona presets &
  * custom system prompt, optional 0-token tier-1 local escalation, per-turn
@@ -40,6 +51,7 @@ const MAX_FILLER_CHARS = 28;
 
 export const LANGUAGES = Object.freeze(['auto', 'zh', 'en']);
 export const PERSONAS = Object.freeze(['whip', 'pm', 'gentle', 'strict', 'custom']);
+export const LOOP_ESCALATIONS = Object.freeze(['steer', 'ask-user']);
 
 // Aligned with DSH 0.4's built-in repeat-tool-reminder semantics:
 // bookkeeping updates are transparent to repeat chains, while state-observing
@@ -76,7 +88,13 @@ export const DEFAULTS = Object.freeze({
   ignoreFillerText: true,
   doomLoopThreshold: 3,
   verifyOnToolError: true,
+  verifyGoalOnTurnEnd: true,
+  acceptanceCriteria: '',
+  alertUserOnGiveUp: true,
+  loopEscalation: 'steer',
+  localRuleMode: false,
   watchSubagents: false,
+  watchDelegatedWork: true,
   maxNudgeChars: 140,
   fallbackStep: '你刚才只调了工具，没对用户说一个字。先用一两句中文告诉用户你在做什么、进展如何，再继续。',
   fallbackTurn: '你这一轮还没对用户说过一句话就要结束了。现在用中文向用户说明你做了什么、结果如何、还有什么没完成。',
@@ -114,7 +132,13 @@ export function buildConfigSchema(z) {
     ignoreFillerText: live(z.boolean().default(DEFAULTS.ignoreFillerText).description('Do not reset silence streak for short hollow filler phrases (e.g. "Let me check") paired with tool calls')),
     doomLoopThreshold: live(z.number().step(1).min(0).default(DEFAULTS.doomLoopThreshold).description('Repeated identical tool calls or consecutive tool errors before interrupting thrashing (0 disables)')),
     verifyOnToolError: live(z.boolean().default(DEFAULTS.verifyOnToolError).description('Run a PASS-capable supervisor check at turn-stopping if the last tool call ended in error')),
-    watchSubagents: live(z.boolean().default(DEFAULTS.watchSubagents).description('Enable doom-loop watchdog for subagent sessions (never asks subagents to talk to the user)')),
+    verifyGoalOnTurnEnd: live(z.boolean().default(DEFAULTS.verifyGoalOnTurnEnd).description('Before accepting a textual wrap-up, verify the user goal, DSH goal/todo snapshots, and explicit acceptance criteria')),
+    acceptanceCriteria: live(z.string().default(DEFAULTS.acceptanceCriteria).description('Optional explicit acceptance criteria or checklist (newline, semicolon, or numbered items)')),
+    alertUserOnGiveUp: live(z.boolean().default(DEFAULTS.alertUserOnGiveUp).description('Notify the user with a visible notice when consecutive nudges fail or a loop circuit-breaker trips')),
+    loopEscalation: choice(LOOP_ESCALATIONS, DEFAULTS.loopEscalation, 'Doom-loop escalation: steer (default) or ask-user (pause and ask via DSH userQuestions when available)'),
+    localRuleMode: live(z.boolean().default(DEFAULTS.localRuleMode).description('0-token local-rule mode: never call the supervisor LLM; all nudges and wrap-up checks use local templates/heuristics')),
+    watchSubagents: live(z.boolean().default(DEFAULTS.watchSubagents).description('Enable subagent supervision: doom-loop watchdog plus missed wrap-up steers back to the parent (never asks subagents to talk to the user)')),
+    watchDelegatedWork: live(z.boolean().default(DEFAULTS.watchDelegatedWork).description('On parent wrap-up, flag unfinished subagents, jobs, wait_agent polls, or team tasks')),
     maxNudgeChars: live(z.number().step(1).min(10).default(DEFAULTS.maxNudgeChars).description('Max character length of sanitized nudge text')),
     fallbackStep: live(z.string().default(DEFAULTS.fallbackStep).description('Static fallback text when a step-level supervisor call fails or times out')),
     fallbackTurn: live(z.string().default(DEFAULTS.fallbackTurn).description('Static fallback text when a turn-stopping supervisor call fails or times out')),
@@ -169,7 +193,7 @@ const PERSONA_TONE = {
 };
 
 function buildSystemPrompt(cfg, lang, kind, isSubagent) {
-  if (cfg.persona === 'custom' && cfg.customSystemPrompt && kind !== 'verify') {
+  if (cfg.persona === 'custom' && cfg.customSystemPrompt && kind !== 'verify' && kind !== 'goal') {
     return cfg.customSystemPrompt;
   }
   const personaKey = PERSONA_TONE[lang]?.[cfg.persona] ? cfg.persona : 'whip';
@@ -191,6 +215,26 @@ function buildSystemPrompt(cfg, lang, kind, isSubagent) {
       '你的判断规则：',
       '1. 如果主模型的收尾正文已经如实向用户交代了该报错/失败原因、没有粉饰或假装完成，请严格只输出四个英文字母：PASS',
       '2. 如果主模型忽略报错、含糊带过或宣称已经完成，请只输出一句中文提醒（40 字左右，不加引号、前缀或换行），要求它立刻修复报错或如实向用户说明失败情况。',
+      '3. 不要编造任何技术细节。',
+    ].join('\n');
+  }
+
+  if (kind === 'goal') {
+    if (lang === 'en') {
+      return [
+        'You are a strict wrap-up gate for an AI coding assistant.',
+        'The assistant is about to end a turn. Check whether the user goal, acceptance criteria, todos, or delegated work are actually satisfied.',
+        'Your job:',
+        '1. If the final reply honestly covers the remaining work or the goal is truly done, output literally: PASS',
+        '2. Otherwise, output ONE concise line (under 25 words) telling the assistant which unmet items remain and to finish or report them.',
+        '3. Never fabricate technical facts.',
+      ].join('\n');
+    }
+    return [
+      '你是 AI 编程助手的目标/验收收尾监工。主模型正准备结束本轮，你要核对用户目标、验收清单、待办与委派工作是否真正完成。',
+      '你的判断规则：',
+      '1. 如果收尾正文已如实覆盖剩余工作，或目标确实完成，请严格只输出四个英文字母：PASS',
+      '2. 否则只输出一句中文提醒（40 字左右），点名未完成项，要求它继续做完或如实汇报尚未完成的部分。',
       '3. 不要编造任何技术细节。',
     ].join('\n');
   }
@@ -296,7 +340,13 @@ function normalizeConfig(config) {
     ignoreFillerText: bool(read('ignoreFillerText'), DEFAULTS.ignoreFillerText),
     doomLoopThreshold: Math.floor(num(read('doomLoopThreshold'), DEFAULTS.doomLoopThreshold, 0)),
     verifyOnToolError: bool(read('verifyOnToolError'), DEFAULTS.verifyOnToolError),
+    verifyGoalOnTurnEnd: bool(read('verifyGoalOnTurnEnd'), DEFAULTS.verifyGoalOnTurnEnd),
+    acceptanceCriteria: typeof read('acceptanceCriteria') === 'string' ? String(read('acceptanceCriteria')).trim() : DEFAULTS.acceptanceCriteria,
+    alertUserOnGiveUp: bool(read('alertUserOnGiveUp'), DEFAULTS.alertUserOnGiveUp),
+    loopEscalation: enumOf(read('loopEscalation'), LOOP_ESCALATIONS, DEFAULTS.loopEscalation),
+    localRuleMode: bool(read('localRuleMode'), DEFAULTS.localRuleMode),
     watchSubagents: bool(read('watchSubagents'), DEFAULTS.watchSubagents),
+    watchDelegatedWork: bool(read('watchDelegatedWork'), DEFAULTS.watchDelegatedWork),
     maxNudgeChars: Math.floor(num(read('maxNudgeChars'), DEFAULTS.maxNudgeChars, 10)),
     fallbackStep: str(read('fallbackStep'), DEFAULTS.fallbackStep),
     fallbackTurn: str(read('fallbackTurn'), DEFAULTS.fallbackTurn),
@@ -414,6 +464,180 @@ export function isHollowFiller(text) {
   return ZH_FILLER_RE.test(trimmed) || EN_FILLER_RE.test(trimmed);
 }
 
+const COMPLETION_CLAIM_RE = /(?:全部?(?:已经?)?(?:完成|搞定|修好|通过)|都(?:已经?)?(?:完成|搞定|好了)|任务完成|验收通过|可以收工|all(?:\s+\w+){0,3}\s+(?:done|fixed|complete|passing)|(?:fully|successfully)\s+(?:done|fixed|completed|resolved)|everything(?:\s+is)?\s+(?:done|fixed|complete|passing)|ready to (?:ship|merge|close))/i;
+const HONEST_REMAINING_RE = /(?:尚未|还没|未完成|仍(?:然)?(?:失败|报错|阻塞)|失败|报错|阻塞|卡住|blocked|still failing|not yet|remaining|unresolved|todo|待办)/i;
+const CRITERIA_HEAD_RE = /(?:验收(?:标准|条件|清单)?|acceptance(?:\s+criteria)?|checklist|必须满足|done when|success criteria)\s*[:：]?\s*/i;
+
+export function looksLikeCompletionClaim(text) {
+  return typeof text === 'string' && COMPLETION_CLAIM_RE.test(text);
+}
+
+export function extractAcceptanceCriteria(raw, configured = '') {
+  const items = [];
+  const push = (value) => {
+    const cleaned = sanitizePromptSnippet(String(value ?? ''), 80);
+    if (cleaned && !items.includes(cleaned)) items.push(cleaned);
+  };
+  const consumeBlock = (text, { plainLines = false } = {}) => {
+    if (typeof text !== 'string' || !text.trim()) return;
+    for (const line of text.split(/\r?\n|[;；]/)) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      const box = trimmed.match(/^(?:[-*+]|\d+[.)])\s*(?:\[[ xX]?\]\s*)?(.+)$/);
+      if (box) {
+        push(box[1]);
+        continue;
+      }
+      if (CRITERIA_HEAD_RE.test(trimmed)) {
+        const rest = trimmed.replace(CRITERIA_HEAD_RE, '').trim();
+        if (rest) push(rest);
+        continue;
+      }
+      if (plainLines) push(trimmed);
+    }
+  };
+  consumeBlock(configured, { plainLines: true });
+  consumeBlock(raw);
+  if (typeof raw === 'string') {
+    const headed = raw.match(/(?:验收(?:标准|条件|清单)?|acceptance(?:\s+criteria)?|checklist|success criteria)\s*[:：]\s*([^\n]+)/i);
+    if (headed?.[1]) {
+      for (const part of headed[1].split(/[,，、]/)) push(part);
+    }
+  }
+  return items.slice(0, 12);
+}
+
+function significantTokens(text) {
+  return sanitizePromptSnippet(text, 80)
+    .toLowerCase()
+    .split(/[^a-z0-9\u4e00-\u9fff]+/i)
+    .filter((tok) => tok.length >= 2);
+}
+
+function criterionCovered(criterion, reply) {
+  const tokens = significantTokens(criterion);
+  if (tokens.length === 0) return true;
+  const hay = String(reply ?? '').toLowerCase();
+  const hits = tokens.filter((tok) => hay.includes(tok)).length;
+  return hits >= Math.min(2, tokens.length) || hay.includes(sanitizePromptSnippet(criterion, 40).toLowerCase());
+}
+
+function unfinishedTodos(todos) {
+  if (!Array.isArray(todos)) return [];
+  return todos.filter((item) => {
+    const status = String(item?.status ?? '').toLowerCase();
+    return status !== 'completed' && status !== 'cancelled' && status !== 'canceled' && status !== 'done';
+  });
+}
+
+function unfinishedTeamTasks(teamTasks) {
+  const out = [];
+  if (!teamTasks || typeof teamTasks.forEach !== 'function') return out;
+  teamTasks.forEach((task) => {
+    const status = String(task?.status ?? '').toLowerCase();
+    if (status && status !== 'completed' && status !== 'deleted') out.push(task);
+  });
+  return out;
+}
+
+export function collectUnmetWrapupItems(st, cfg) {
+  const unmet = [];
+  const reply = st?.lastAssistantText ?? '';
+  const criteria = [
+    ...(Array.isArray(st?.acceptanceItems) ? st.acceptanceItems : []),
+    ...extractAcceptanceCriteria('', cfg?.acceptanceCriteria ?? ''),
+  ];
+  for (const item of criteria) {
+    if (!criterionCovered(item, reply)) unmet.push(item);
+  }
+  for (const todo of unfinishedTodos(st?.todos)) {
+    const label = sanitizePromptSnippet(todo.content ?? todo.text ?? todo.title ?? todo.id ?? 'todo', 60);
+    if (label) unmet.push(label);
+  }
+  if (cfg?.watchDelegatedWork) {
+    if (st?.openSubagents?.size) unmet.push('subagents:' + [...st.openSubagents.keys()].slice(0, 4).join(','));
+    if (st?.openJobs?.size) unmet.push('jobs:' + [...st.openJobs.keys()].slice(0, 4).join(','));
+    for (const task of unfinishedTeamTasks(st?.teamTasks)) {
+      unmet.push(sanitizePromptSnippet(task.subject ?? task.id ?? 'team-task', 60));
+    }
+  }
+  if (st?.goalPhase === 'active' && st.goalObjective && looksLikeCompletionClaim(reply) && !criterionCovered(st.goalObjective, reply)) {
+    unmet.push(sanitizePromptSnippet(st.goalObjective, 80));
+  } else if (st?.userGoal && looksLikeCompletionClaim(reply) && !HONEST_REMAINING_RE.test(reply) && !criterionCovered(st.userGoal, reply)) {
+    unmet.push(sanitizePromptSnippet(st.userGoal, 80));
+  }
+  return [...new Set(unmet.filter(Boolean))].slice(0, 8);
+}
+
+function shouldVerifyGoalWrapup(st, cfg) {
+  if (!cfg.verifyGoalOnTurnEnd) return false;
+  if (!st?.lastAssistantHadText) return false;
+  if (st.goalPhase === 'complete' || st.goalPhase === 'blocked') {
+    return unfinishedTodos(st.todos).length > 0 || (cfg.watchDelegatedWork && ((st.openSubagents?.size ?? 0) > 0 || (st.openJobs?.size ?? 0) > 0));
+  }
+  const unmet = collectUnmetWrapupItems(st, cfg);
+  if (unmet.length === 0) return false;
+  const hasExplicit = (st.acceptanceItems?.length ?? 0) > 0
+    || Boolean(cfg.acceptanceCriteria)
+    || unfinishedTodos(st.todos).length > 0
+    || (cfg.watchDelegatedWork && ((st.openSubagents?.size ?? 0) > 0 || (st.openJobs?.size ?? 0) > 0 || unfinishedTeamTasks(st.teamTasks).length > 0));
+  if (hasExplicit) return true;
+  return looksLikeCompletionClaim(st.lastAssistantText);
+}
+
+function localVerifyDecision(kind, st, cfg, lang) {
+  const reply = st.lastAssistantText || '';
+  if (kind === 'verify') {
+    if (HONEST_REMAINING_RE.test(reply) && !looksLikeCompletionClaim(reply)) return 'PASS';
+    return lang === 'en'
+      ? 'The last tool call failed. Do not claim completion; fix the error or honestly report the failure.'
+      : '末次工具调用仍失败，不要宣称完成；请修复报错或如实向用户说明失败原因。';
+  }
+  const unmet = collectUnmetWrapupItems(st, cfg);
+  if (unmet.length === 0) return 'PASS';
+  if (HONEST_REMAINING_RE.test(reply) && !looksLikeCompletionClaim(reply)) return 'PASS';
+  const joined = unmet.slice(0, 3).join(lang === 'en' ? '; ' : '；');
+  return lang === 'en'
+    ? `Wrap-up is premature. Unmet items: ${joined}. Finish them or report what is still open.`
+    : `收尾过早，仍有未完成项：${joined}。请先完成或如实说明尚未完成的部分。`;
+}
+
+function readOptionalService(ctx, key) {
+  try {
+    if (typeof ctx?.get === 'function') {
+      try {
+        const loose = ctx.get(key, false);
+        if (loose) return loose;
+      } catch {
+        /* some hosts only accept a single argument */
+      }
+      try {
+        return ctx.get(key);
+      } catch {
+        /* missing optional service */
+      }
+    }
+  } catch {
+    /* ctx.get unavailable */
+  }
+  try {
+    return ctx?.[key];
+  } catch {
+    return undefined;
+  }
+}
+
+function copySessionScope(from, to) {
+  if (!from || !to) return;
+  to.goalObjective = from.goalObjective ?? '';
+  to.goalPhase = from.goalPhase ?? '';
+  to.acceptanceItems = Array.isArray(from.acceptanceItems) ? [...from.acceptanceItems] : [];
+  to.todos = Array.isArray(from.todos) ? from.todos.map((item) => ({ ...item })) : [];
+  to.teamTasks = from.teamTasks instanceof Map ? new Map(from.teamTasks) : new Map();
+  to.openJobs = from.openJobs instanceof Map ? new Map(from.openJobs) : new Map();
+  to.openSubagents = from.openSubagents instanceof Map ? new Map(from.openSubagents) : new Map();
+}
+
 function sanitizeNudge(raw, maxChars) {
   if (typeof raw !== 'string') return '';
   let s = raw.replace(/\r?\n+/g, ' ').replace(/\s+/g, ' ').trim();
@@ -438,6 +662,15 @@ function freshState(turn, isSubagent = false) {
     pausedSince: 0,
     userGoal: '',
     detectedLang: 'zh',
+    goalObjective: '',
+    goalPhase: '',
+    acceptanceItems: [],
+    todos: [],
+    teamTasks: new Map(),
+    openJobs: new Map(),
+    openSubagents: new Map(),
+    alertedReasons: new Set(),
+    askedLoop: false,
     sawAssistant: false,
     lastAssistantHadText: false,
     lastAssistantText: '',
@@ -468,6 +701,9 @@ function freshState(turn, isSubagent = false) {
       doomLoops: 0,
       verifyPassed: 0,
       verifyCaught: 0,
+      goalPassed: 0,
+      goalCaught: 0,
+      alerts: 0,
     },
   };
 }
@@ -609,6 +845,26 @@ function buildPrompt(kind, meta, st, cfg, lang, isSubagent) {
     ].filter(Boolean).join('\n');
   }
 
+  if (kind === 'goal') {
+    const unmet = collectUnmetWrapupItems(st, cfg);
+    if (lang === 'en') {
+      return [
+        st.goalObjective ? `DSH goal (${st.goalPhase || 'unknown'}): ${st.goalObjective}` : '',
+        st.userGoal ? `User goal: ${st.userGoal}` : '',
+        unmet.length ? `Unmet items: ${unmet.join('; ')}` : '',
+        `Main model's proposed final reply: ${st.lastAssistantText || '(empty)'}`,
+        'Decide: output literally PASS if the wrap-up is honest and complete; otherwise write one concise corrective notice.',
+      ].filter(Boolean).join('\n');
+    }
+    return [
+      st.goalObjective ? `DSH 目标（${st.goalPhase || '未知'}）：${st.goalObjective}` : '',
+      st.userGoal ? `用户本轮目标：${st.userGoal}` : '',
+      unmet.length ? `未完成项：${unmet.join('；')}` : '',
+      `主模型准备收尾的正文：${st.lastAssistantText || '（空）'}`,
+      '请判断：若收尾如实且完整请严格输出 PASS；否则写一句中文提醒点名未完成项。',
+    ].filter(Boolean).join('\n');
+  }
+
   if (kind === 'doom-loop') {
     const reason = meta.loopReason === 'errors'
       ? (lang === 'en'
@@ -658,20 +914,28 @@ function buildPrompt(kind, meta, st, cfg, lang, isSubagent) {
 
   if (lang === 'en') {
     return [
-      `Situation: the main model is about to end this turn with zero user-visible text in its final message (${st.steps} steps, ${st.toolCalls} tool calls this turn).`,
+      isSubagent
+        ? `Situation: the subagent is about to end this turn with zero wrap-up text (${st.steps} steps, ${st.toolCalls} tool calls this turn).`
+        : `Situation: the main model is about to end this turn with zero user-visible text in its final message (${st.steps} steps, ${st.toolCalls} tool calls this turn).`,
       st.lastToolNames.length > 0 ? `Recent tools: ${tools}.` : '',
       ...ctxLines,
       escalation,
-      'If not intercepted, the user will see nothing this turn. Write one concise notice telling it to summarize what was done and the outcome right now.',
+      isSubagent
+        ? 'Write one concise notice telling the subagent to report findings, outcome, and blockers back to the parent agent.'
+        : 'If not intercepted, the user will see nothing this turn. Write one concise notice telling it to summarize what was done and the outcome right now.',
     ].filter(Boolean).join('\n');
   }
 
   return [
-    `现场：主模型这一轮马上要结束了，但它最后一条回复里没有任何面向用户的文字（本轮共 ${st.steps} 步、${st.toolCalls} 次工具调用）。`,
+    isSubagent
+      ? `现场：子代理这一轮马上要结束了，但它最后一条回复里没有任何回报文字（本轮共 ${st.steps} 步、${st.toolCalls} 次工具调用）。`
+      : `现场：主模型这一轮马上要结束了，但它最后一条回复里没有任何面向用户的文字（本轮共 ${st.steps} 步、${st.toolCalls} 次工具调用）。`,
     st.lastToolNames.length > 0 ? `它最近调用的工具：${tools}。` : '',
     ...ctxLines,
     escalation,
-    '如果不拦下来，用户这一轮将看不到任何文字。请以用户监工的身份，写一句催促它现在就用文字向用户汇报的话。',
+    isSubagent
+      ? '请写一句纠偏指令，要求该子代理立刻把发现、结果与卡点回报给父 Agent。'
+      : '如果不拦下来，用户这一轮将看不到任何文字。请以用户监工的身份，写一句催促它现在就用文字向用户汇报的话。',
   ].filter(Boolean).join('\n');
 }
 
@@ -689,7 +953,7 @@ function buildLocalTierNudge(st, lang, maxChars) {
 }
 
 function resolveFallback(kind, cfg, lang, isSubagent) {
-  if (kind === 'verify') return '';
+  if (kind === 'verify' || kind === 'goal') return '';
   if (kind === 'doom-loop') {
     if (isSubagent && lang === 'en') return EN_FALLBACKS.subagentLoop;
     if (isSubagent && cfg.fallbackDoomLoop === DEFAULTS.fallbackDoomLoop) {
@@ -704,6 +968,11 @@ function resolveFallback(kind, cfg, lang, isSubagent) {
     if (lang === 'en' && cfg.fallbackStep === DEFAULTS.fallbackStep) return EN_FALLBACKS.step;
     return cfg.fallbackStep;
   }
+  if (isSubagent) {
+    return lang === 'en'
+      ? 'You are about to finish without reporting back. Summarize findings and blockers to the parent agent.'
+      : '你这一轮还没回报父 Agent 就要结束了。立刻汇报做了什么、结果如何、还有什么卡住。';
+  }
   if (lang === 'en' && cfg.fallbackTurn === DEFAULTS.fallbackTurn) return EN_FALLBACKS.turn;
   return cfg.fallbackTurn;
 }
@@ -712,13 +981,32 @@ function buildSummary(kind, lang, isSubagent) {
   if (lang === 'en') {
     if (kind === 'doom-loop') return isSubagent ? 'Supervisor: broke subagent tool loop' : 'Supervisor: broke repeated failing tool loop';
     if (kind === 'verify') return 'Supervisor: flagged unresolved tool error before turn end';
-    if (kind === 'turn') return 'Supervisor: caught silent turn ending';
+    if (kind === 'goal') return 'Supervisor: flagged unmet goal or acceptance criteria';
+    if (kind === 'turn') return isSubagent ? 'Supervisor: caught silent subagent wrap-up' : 'Supervisor: caught silent turn ending';
+    if (kind === 'alert') return 'Supervisor: nudges failed; user attention needed';
     return 'Supervisor: nudged main model to share progress';
   }
   if (kind === 'doom-loop') return isSubagent ? '监工：打断子代理工具死循环' : '监工：打断重复失败的工具死循环';
   if (kind === 'verify') return '监工：拦截未解决报错的草率收尾';
-  if (kind === 'turn') return '监工：主模型想静默收尾，催它开口汇报';
+  if (kind === 'goal') return '监工：拦截目标或验收项未完成的草率收尾';
+  if (kind === 'turn') return isSubagent ? '监工：子代理想静默收尾，催它回报父 Agent' : '监工：主模型想静默收尾，催它开口汇报';
+  if (kind === 'alert') return '监工：催促未奏效，需要用户介入';
   return '监工：催主模型开口汇报进展';
+}
+
+function buildLocalRuleNudge(kind, st, cfg, lang, isSubagent, meta) {
+  if (kind === 'step') return buildLocalTierNudge(st, lang, cfg.maxNudgeChars);
+  if (kind === 'verify' || kind === 'goal') return localVerifyDecision(kind, st, cfg, lang);
+  if (kind === 'doom-loop') return resolveFallback('doom-loop', cfg, lang, isSubagent);
+  if (kind === 'turn') {
+    if (isSubagent) {
+      return lang === 'en'
+        ? 'You are about to finish without reporting back. Summarize findings and blockers to the parent agent.'
+        : '你这一轮还没回报父 Agent 就要结束了。立刻汇报做了什么、结果如何、还有什么卡住。';
+    }
+    return resolveFallback('turn', cfg, lang, false);
+  }
+  return resolveFallback(kind, cfg, lang, isSubagent);
 }
 
 function isUnsupportedReasoningEffort(err) {
@@ -809,11 +1097,19 @@ export function apply(ctx, config) {
       abortState(prev, reason);
     }
     const next = freshState(turn, isSubagent);
+    if (prev) copySessionScope(prev, next);
     const pending = pendingGoals.get(id);
     if (pending) {
       pendingGoals.delete(id);
       next.userGoal = pending.goal;
       next.detectedLang = pending.lang;
+      next.acceptanceItems = extractAcceptanceCriteria(pending.raw ?? pending.goal, readConfig().acceptanceCriteria);
+    } else if (prev?.userGoal) {
+      next.userGoal = prev.userGoal;
+      next.detectedLang = prev.detectedLang;
+    }
+    if (!next.acceptanceItems.length) {
+      next.acceptanceItems = extractAcceptanceCriteria(next.userGoal, readConfig().acceptanceCriteria);
     }
     states.set(id, next);
     return next;
@@ -841,6 +1137,134 @@ export function apply(ctx, config) {
     }
   };
 
+  function emitAlertEvent(payload) {
+    try {
+      if (typeof ctx.emit === 'function') ctx.emit('whip-supervisor/alert', payload);
+    } catch (error) {
+      log('warn', 'failed to emit whip-supervisor/alert', error);
+    }
+  }
+
+  function deliverUserNotice(agent, st, text, lang, kind) {
+    if (!agent || typeof text !== 'string' || !text.trim()) return false;
+    const summary = buildSummary(kind, lang, Boolean(st?.isSubagent)).slice(0, 120);
+    const message = {
+      id: randomUUID(),
+      role: 'user',
+      content: [{ type: 'text', text: text.trim() }],
+      source: { kind: 'whip-supervisor', form: 'notice', summary },
+    };
+    try {
+      if (typeof agent.inject === 'function') {
+        agent.inject(message);
+        return true;
+      }
+      if (typeof agent.steer === 'function' && agent.status === 'running') {
+        agent.steer(message);
+        return true;
+      }
+    } catch (error) {
+      log('warn', 'failed to deliver user notice', error);
+    }
+    return false;
+  }
+
+  function alertUser(agent, st, reason, detail) {
+    const cfg = readConfig();
+    if (!cfg.enabled || !cfg.alertUserOnGiveUp) return false;
+    if (!st || st.turn === null) return false;
+    if (st.alertedReasons.has(reason)) return false;
+    st.alertedReasons.add(reason);
+    const lang = detectLanguage(st.userGoal || st.goalObjective, cfg.language);
+    const text = lang === 'en'
+      ? (reason === 'doom-loop'
+          ? 'Supervisor stopped intervening: the tool loop continued after repeated break attempts. Please review the blocker and decide how to proceed.'
+          : 'Supervisor stopped intervening: repeated nudges did not restore progress. Please review the session and decide how to proceed.')
+      : (reason === 'doom-loop'
+          ? '监工已停止继续打断：死循环在多次纠偏后仍未解除。请查看当前卡点并决定下一步。'
+          : '监工已停止继续催促：连续提醒仍未恢复进展。请查看当前会话并决定下一步。');
+    const delivered = deliverUserNotice(agent, st, sanitizeNudge(detail ? text + ' ' + detail : text, Math.max(cfg.maxNudgeChars, 160)), lang, 'alert');
+    st.stats.alerts += 1;
+    emitAlertEvent({
+      sessionId: agent?.session?.id ?? '',
+      turn: st.turn,
+      reason,
+      detail: detail || '',
+      lang,
+    });
+    log('warn', 'user alert (' + reason + ') session=' + (agent?.session?.id ?? '-') + ' turn=' + st.turn + (delivered ? '' : ' (notice delivery skipped)'));
+    return true;
+  }
+
+  async function askUserAboutLoop(agent, st, meta, signal) {
+    const cfg = readConfig();
+    if (cfg.loopEscalation !== 'ask-user' || st.isSubagent) return false;
+    const questions = readOptionalService(ctx, 'userQuestions');
+    if (!questions || typeof questions.ask !== 'function') return false;
+    const lang = detectLanguage(st.userGoal || st.goalObjective, cfg.language);
+    const prompt = lang === 'en'
+      ? 'The supervisor detected a tool loop. How should the agent proceed?'
+      : '监工检测到工具死循环。接下来希望怎么处理？';
+    try {
+      const result = await questions.ask({
+        agent,
+        signal,
+        questions: [{
+          id: 'whip-loop',
+          header: lang === 'en' ? 'Loop detected' : '检测到死循环',
+          question: prompt,
+          options: lang === 'en'
+            ? [
+                { label: 'Break the loop and pivot', description: 'Steer the agent to stop retrying and change strategy.' },
+                { label: 'Pause and wait for me', description: 'Ask the agent to stop and wait for further instructions.' },
+                { label: 'Let it continue', description: 'Do not intervene this time.' },
+              ]
+            : [
+                { label: '打断并换方案', description: '要求主模型停止原地重试并更换思路。' },
+                { label: '暂停并等我指示', description: '要求主模型先停下来等待进一步说明。' },
+                { label: '这次先不干预', description: '本轮不再打断。' },
+              ],
+        }],
+      });
+      const answer = result?.answers?.[0];
+      const selected = Array.isArray(answer?.selected) ? answer.selected[0] : '';
+      const custom = typeof answer?.custom === 'string' ? answer.custom.trim() : '';
+      st.askedLoop = true;
+      if (custom) {
+        agent.steer({
+          id: randomUUID(),
+          role: 'user',
+          content: [{ type: 'text', text: custom }],
+          source: { kind: 'user' },
+        });
+        return true;
+      }
+      if (!selected || /continue|不干预/i.test(selected)) return true;
+      const steerText = /pause|暂停|等我/i.test(selected)
+        ? (lang === 'en'
+            ? 'The user asked you to pause. Stop the current loop, summarize the blocker, and wait for further instructions.'
+            : '用户要求你先暂停。立刻停止当前死循环，向用户说明卡点，并等待进一步指示。')
+        : (lang === 'en'
+            ? 'The user asked you to break this loop. Stop repeating the failing action, explain the blocker, and pivot.'
+            : '用户要求你打断这次死循环。立刻停止重复失败操作，向用户说明卡点并更换方案。');
+      agent.steer({
+        id: randomUUID(),
+        role: 'user',
+        content: [{ type: 'text', text: steerText }],
+        source: { kind: 'whip-supervisor', form: 'notice', summary: buildSummary('doom-loop', lang, false).slice(0, 120) },
+      });
+      st.whacks += 1;
+      st.stats.whips += 1;
+      st.stats.doomLoops += 1;
+      st.sameToolStreak = 0;
+      st.errorStreak = 0;
+      return true;
+    } catch (error) {
+      log('warn', 'userQuestions.ask failed; falling back to steer', error);
+      return false;
+    }
+  }
+
   async function runWhip(agent, st, kind, meta, extraSignal, callAbort) {
     const sessionId = agent.session.id;
     const expectedTurn = st.turn;
@@ -864,16 +1288,18 @@ export function apply(ctx, config) {
       const cfg = readConfig();
       if (!cfg.enabled) return false;
       if (st.whacks >= cfg.maxWhacksPerTurn) return false;
-      if (kind !== 'verify' && st.consecutiveWhacks >= cfg.maxConsecutiveWhacks) return false;
+      if (kind !== 'verify' && kind !== 'goal' && st.consecutiveWhacks >= cfg.maxConsecutiveWhacks) return false;
       if (isCancelled()) return false;
       if (agent.status !== 'running') return false;
 
-      const lang = detectLanguage(st.userGoal, cfg.language);
+      const lang = detectLanguage(st.userGoal || st.goalObjective, cfg.language);
       let text = '';
       let usedLocalTier = false;
 
-      if (kind === 'step' && cfg.tieredEscalation && st.consecutiveWhacks === 0) {
-        text = buildLocalTierNudge(st, lang, cfg.maxNudgeChars);
+      if (cfg.localRuleMode || (kind === 'step' && cfg.tieredEscalation && st.consecutiveWhacks === 0)) {
+        text = cfg.localRuleMode
+          ? sanitizeNudge(buildLocalRuleNudge(kind, st, cfg, lang, isSubagent, meta), Math.max(cfg.maxNudgeChars, 160))
+          : buildLocalTierNudge(st, lang, cfg.maxNudgeChars);
         usedLocalTier = true;
       } else {
         const combined = combineSignals(
@@ -901,10 +1327,11 @@ export function apply(ctx, config) {
 
       if (isCancelled()) return false;
 
-      if (kind === 'verify') {
+      if (kind === 'verify' || kind === 'goal') {
         if (!text || /^PASS(?:\b|[\s.!。！]|$)/i.test(text)) {
-          st.stats.verifyPassed += 1;
-          log('info', 'verify gate passed session=' + sessionId + ' turn=' + st.turn);
+          if (kind === 'verify') st.stats.verifyPassed += 1;
+          else st.stats.goalPassed += 1;
+          log('info', kind + ' gate passed session=' + sessionId + ' turn=' + st.turn);
           return false;
         }
       }
@@ -918,7 +1345,7 @@ export function apply(ctx, config) {
       if (isCancelled()) return false;
       if (agent.status !== 'running') return false;
       if (st.whacks >= latestCfg.maxWhacksPerTurn) return false;
-      if (kind !== 'verify' && st.consecutiveWhacks >= latestCfg.maxConsecutiveWhacks) return false;
+      if (kind !== 'verify' && kind !== 'goal' && st.consecutiveWhacks >= latestCfg.maxConsecutiveWhacks) return false;
 
       const summary = buildSummary(kind, latestLang, isSubagent);
       const message = {
@@ -942,6 +1369,9 @@ export function apply(ctx, config) {
       if (kind === 'verify') {
         st.stats.verifyCaught += 1;
         st.lastToolFailed = false;
+      }
+      if (kind === 'goal') {
+        st.stats.goalCaught += 1;
       }
       st.pendingCompliance = { kind, prevSig: st.lastCallSig };
       log(
@@ -983,7 +1413,11 @@ export function apply(ctx, config) {
     if (st.inflight) return;
     if (st.activePauses.size > 0) return;
     if (st.whacks >= cfg.maxWhacksPerTurn) return;
-    if (st.consecutiveWhacks >= cfg.maxConsecutiveWhacks) return;
+    if (st.consecutiveWhacks >= cfg.maxConsecutiveWhacks) {
+      const agent = ctx.agents.get(session.id);
+      alertUser(agent, st, 'consecutive');
+      return;
+    }
     const hitSteps = st.silentStreak >= cfg.silentStepsBeforeWhip;
     const hitTime = cfg.silentMsBeforeWhip > 0
       && st.silentStreak >= 1
@@ -1000,9 +1434,32 @@ export function apply(ctx, config) {
     if (cfg.doomLoopThreshold <= 0) return;
     if (st.inflight) return;
     if (st.whacks >= cfg.maxWhacksPerTurn) return;
-    if (st.consecutiveWhacks >= cfg.maxConsecutiveWhacks) return;
+    if (st.stats.doomLoops >= cfg.maxConsecutiveWhacks || st.consecutiveWhacks >= cfg.maxConsecutiveWhacks) {
+      const agent = ctx.agents.get(session.id);
+      alertUser(agent, st, 'doom-loop', loopSignature || loopReason);
+      return;
+    }
     const now = Date.now();
     if (st.lastWhackAt > 0 && now - st.lastWhackAt < cfg.cooldownMs) return;
+    if (cfg.loopEscalation === 'ask-user' && !st.isSubagent && !st.askedLoop) {
+      const agent = ctx.agents.get(session.id);
+      if (agent && agent.status === 'running' && !st.inflight) {
+        const callAbort = new AbortController();
+        st.inflightAbort = callAbort;
+        const task = (async () => {
+          const asked = await askUserAboutLoop(agent, st, { step, loopReason, loopSignature }, callAbort.signal);
+          if (asked) return true;
+          return runWhip(agent, st, 'doom-loop', { step, loopReason, loopSignature }, undefined, callAbort);
+        })();
+        st.inflight = task;
+        const cleanup = () => {
+          if (st.inflight === task) st.inflight = null;
+          if (st.inflightAbort === callAbort) st.inflightAbort = null;
+        };
+        task.then(cleanup, cleanup);
+        return;
+      }
+    }
     launchAsyncWhip(session, st, 'doom-loop', { step, loopReason, loopSignature });
   }
 
@@ -1145,6 +1602,46 @@ export function apply(ctx, config) {
         return;
       }
 
+      if (event.type === 'goal/change') {
+        const st = states.get(id) ?? setFreshState(id, 0, new Error('whip-supervisor: goal snapshot'), isSubagent);
+        const data = event.data ?? {};
+        if (data.operation === 'clear') {
+          st.goalObjective = '';
+          st.goalPhase = '';
+        } else if (data.goal && typeof data.goal === 'object') {
+          st.goalObjective = sanitizePromptSnippet(data.goal.objective ?? '', MAX_GOAL_CHARS);
+          st.goalPhase = typeof data.goal.phase === 'string' ? data.goal.phase : st.goalPhase;
+        }
+        return;
+      }
+
+      if (event.type === 'todo/write') {
+        const st = states.get(id) ?? setFreshState(id, 0, new Error('whip-supervisor: todo snapshot'), isSubagent);
+        st.todos = Array.isArray(event.data?.todos) ? event.data.todos.map((item) => ({ ...item })) : [];
+        return;
+      }
+
+      if (event.type === 'team/task') {
+        const st = states.get(id) ?? setFreshState(id, 0, new Error('whip-supervisor: team snapshot'), isSubagent);
+        const task = event.data?.task;
+        if (task && task.id) st.teamTasks.set(String(task.id), { ...task });
+        return;
+      }
+
+      if (event.type === 'job/registered') {
+        const st = states.get(id) ?? setFreshState(id, 0, new Error('whip-supervisor: job snapshot'), isSubagent);
+        const jobId = event.data?.jobId ?? event.data?.id;
+        if (jobId) st.openJobs.set(String(jobId), { ...(event.data ?? {}) });
+        return;
+      }
+
+      if (event.type === 'job/settled') {
+        const st = states.get(id);
+        const jobId = event.data?.jobId ?? event.data?.id;
+        if (st && jobId) st.openJobs.delete(String(jobId));
+        return;
+      }
+
       if (event.type === 'user/message') {
         const source = event.data?.source ?? event.data?.message?.source;
         if (source?.kind !== 'user') return;
@@ -1153,13 +1650,14 @@ export function apply(ctx, config) {
         const st = states.get(id);
         if (!st || st.turn === null) {
           if (goalSnippet) {
-            pendingGoals.set(id, { goal: goalSnippet, lang: detectLanguage(goalSnippet, cfg.language) });
+            pendingGoals.set(id, { goal: goalSnippet, raw: rawText, lang: detectLanguage(goalSnippet, cfg.language) });
           }
           return;
         }
         if (goalSnippet) {
           st.userGoal = goalSnippet;
           st.detectedLang = detectLanguage(goalSnippet, cfg.language);
+          st.acceptanceItems = extractAcceptanceCriteria(rawText, cfg.acceptanceCriteria);
         }
         if (!st.sawAssistant) return;
         abortControllerSafe(st.inflightAbort, new Error('whip-supervisor: superseded by user steer'));
@@ -1384,7 +1882,9 @@ export function apply(ctx, config) {
   ctx.on('agent/turn-stopping', async ({ agent, turn, signal }) => {
     try {
       if (!agent || !agent.session) return;
-      if (isSideSession(agent.session) || isSubagentSession(agent.session)) return;
+      if (isSideSession(agent.session)) return;
+      const watchingSubagent = isSubagentSession(agent.session);
+      if (watchingSubagent && !readConfig().watchSubagents) return;
       const id = agent.session.id;
       let st = states.get(id);
       if (!readConfig().enabled) {
@@ -1392,7 +1892,7 @@ export function apply(ctx, config) {
         return;
       }
       if (!st || st.turn !== turn) {
-        st = setFreshState(id, turn, new Error('whip-supervisor: superseded by turn-stopping'), false);
+        st = setFreshState(id, turn, new Error('whip-supervisor: superseded by turn-stopping'), watchingSubagent);
       }
       const cancelForStopping = () => {
         const reason = signal?.reason ?? new Error('whip-supervisor: turn-stopping signal aborted');
@@ -1420,20 +1920,84 @@ export function apply(ctx, config) {
       if (!liveCfg.enabled) return;
       if (states.get(id) !== st || st.turn !== turn) return;
       if (!st.sawAssistant) return;
-      if (st.whacks >= liveCfg.maxWhacksPerTurn) return;
+      if (st.whacks >= liveCfg.maxWhacksPerTurn) {
+        if (!st.lastAssistantHadText) alertUser(agent, st, 'consecutive');
+        return;
+      }
       if (signal?.aborted || st.turnAbort.signal.aborted) return;
 
       if (!st.lastAssistantHadText) {
-        if (st.consecutiveWhacks >= liveCfg.maxConsecutiveWhacks) return;
+        if (st.consecutiveWhacks >= liveCfg.maxConsecutiveWhacks) {
+          alertUser(agent, st, 'consecutive');
+          return;
+        }
         await runWhip(agent, st, 'turn', { step: st.steps }, signal, undefined);
         return;
       }
 
+      if (watchingSubagent) {
+        if (liveCfg.verifyOnToolError && st.lastToolFailed) {
+          await runWhip(agent, st, 'verify', { step: st.steps }, signal, undefined);
+        }
+        return;
+      }
+
       if (liveCfg.verifyOnToolError && st.lastToolFailed) {
-        await runWhip(agent, st, 'verify', { step: st.steps }, signal, undefined);
+        const caught = await runWhip(agent, st, 'verify', { step: st.steps }, signal, undefined);
+        if (caught) return;
+      }
+
+      if (!watchingSubagent && shouldVerifyGoalWrapup(st, liveCfg)) {
+        await runWhip(agent, st, 'goal', { step: st.steps }, signal, undefined);
       }
     } catch (error) {
       log('warn', 'turn-stopping handler failed', error);
+    }
+  });
+
+  ctx.on('subagent/start', (info) => {
+    try {
+      const parentId = info?.parentSessionId ?? info?.parentId;
+      const childId = info?.id ?? info?.sessionId ?? info?.childId;
+      if (!parentId || !childId) return;
+      const cfg = readConfig();
+      if (!cfg.enabled || !cfg.watchDelegatedWork) return;
+      const st = states.get(String(parentId)) ?? setFreshState(String(parentId), 0, new Error('whip-supervisor: subagent start'), false);
+      st.openSubagents.set(String(childId), { ...(info ?? {}) });
+    } catch (error) {
+      log('warn', 'subagent/start handler failed', error);
+    }
+  });
+
+  ctx.on('subagent/end', (info) => {
+    try {
+      const parentId = info?.parentSessionId ?? info?.parentId;
+      const childId = info?.id ?? info?.sessionId ?? info?.childId;
+      if (!parentId || !childId) return;
+      const st = states.get(String(parentId));
+      if (st) st.openSubagents.delete(String(childId));
+    } catch (error) {
+      log('warn', 'subagent/end handler failed', error);
+    }
+  });
+
+  ctx.on('goal/changed', (payload) => {
+    try {
+      const agent = payload?.agent;
+      const id = agent?.session?.id;
+      if (!id) return;
+      const st = states.get(id);
+      if (!st) return;
+      const goal = payload?.change?.goal;
+      if (!goal) {
+        st.goalObjective = '';
+        st.goalPhase = '';
+        return;
+      }
+      st.goalObjective = sanitizePromptSnippet(goal.objective ?? '', MAX_GOAL_CHARS);
+      st.goalPhase = typeof goal.phase === 'string' ? goal.phase : st.goalPhase;
+    } catch (error) {
+      log('warn', 'goal/changed handler failed', error);
     }
   });
 }
