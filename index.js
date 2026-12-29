@@ -18,13 +18,15 @@
  *      checks DSH goal/todo/team snapshots, config criteria, and conversation
  *      checklists so premature "all done" claims are sent back;
  *   6. delegated-work wrap-up — tracks subagent/start|end, job/registered|
- *      settled, wait_agent, and team/task so a parent cannot silently drop
- *      unfinished children.
+ *      settled, and team/task so a parent cannot silently drop unfinished
+ *      children.
  *
- * Also alerts the user (notice + whip-supervisor/alert) when consecutive
- * nudges or the loop circuit-breaker give up, optionally pauses a detected
- * loop via ctx.userQuestions.ask(), and offers a first-class 0-token
- * localRuleMode that never calls the supervisor LLM.
+ * Also emits whip-supervisor/alert and queues a best-effort session notice
+ * (agent.inject(), which in DSH takes effect on the next pre-step without
+ * waking an idle driver) when consecutive nudges or the loop circuit-breaker
+ * give up, optionally pauses a detected loop via ctx.userQuestions.ask(), and
+ * offers a first-class 0-token localRuleMode that never calls the supervisor
+ * LLM.
  *
  * Supports automatic zh/en language matching, configurable persona presets &
  * custom system prompt, optional 0-token tier-1 local escalation, per-turn
@@ -134,11 +136,11 @@ export function buildConfigSchema(z) {
     verifyOnToolError: live(z.boolean().default(DEFAULTS.verifyOnToolError).description('Run a PASS-capable supervisor check at turn-stopping if the last tool call ended in error')),
     verifyGoalOnTurnEnd: live(z.boolean().default(DEFAULTS.verifyGoalOnTurnEnd).description('Before accepting a textual wrap-up, verify the user goal, DSH goal/todo snapshots, and explicit acceptance criteria')),
     acceptanceCriteria: live(z.string().default(DEFAULTS.acceptanceCriteria).description('Optional explicit acceptance criteria or checklist (newline, semicolon, or numbered items)')),
-    alertUserOnGiveUp: live(z.boolean().default(DEFAULTS.alertUserOnGiveUp).description('Notify the user with a visible notice when consecutive nudges fail or a loop circuit-breaker trips')),
+    alertUserOnGiveUp: live(z.boolean().default(DEFAULTS.alertUserOnGiveUp).description('Emit whip-supervisor/alert, log a warning, and queue a best-effort session notice via agent.inject() when consecutive nudges fail or a loop circuit-breaker trips')),
     loopEscalation: choice(LOOP_ESCALATIONS, DEFAULTS.loopEscalation, 'Doom-loop escalation: steer (default) or ask-user (pause and ask via DSH userQuestions when available)'),
     localRuleMode: live(z.boolean().default(DEFAULTS.localRuleMode).description('0-token local-rule mode: never call the supervisor LLM; all nudges and wrap-up checks use local templates/heuristics')),
     watchSubagents: live(z.boolean().default(DEFAULTS.watchSubagents).description('Enable subagent supervision: doom-loop watchdog plus missed wrap-up steers back to the parent (never asks subagents to talk to the user)')),
-    watchDelegatedWork: live(z.boolean().default(DEFAULTS.watchDelegatedWork).description('On parent wrap-up, flag unfinished subagents, jobs, wait_agent polls, or team tasks')),
+    watchDelegatedWork: live(z.boolean().default(DEFAULTS.watchDelegatedWork).description('On parent wrap-up, flag unfinished subagents, jobs, or team tasks')),
     maxNudgeChars: live(z.number().step(1).min(10).default(DEFAULTS.maxNudgeChars).description('Max character length of sanitized nudge text')),
     fallbackStep: live(z.string().default(DEFAULTS.fallbackStep).description('Static fallback text when a step-level supervisor call fails or times out')),
     fallbackTurn: live(z.string().default(DEFAULTS.fallbackTurn).description('Static fallback text when a turn-stopping supervisor call fails or times out')),
@@ -464,9 +466,11 @@ export function isHollowFiller(text) {
   return ZH_FILLER_RE.test(trimmed) || EN_FILLER_RE.test(trimmed);
 }
 
-const COMPLETION_CLAIM_RE = /(?:全部?(?:已经?)?(?:完成|搞定|修好|通过)|都(?:已经?)?(?:完成|搞定|好了)|任务完成|验收通过|可以收工|all(?:\s+\w+){0,3}\s+(?:done|fixed|complete|passing)|(?:fully|successfully)\s+(?:done|fixed|completed|resolved)|everything(?:\s+is)?\s+(?:done|fixed|complete|passing)|ready to (?:ship|merge|close))/i;
-const HONEST_REMAINING_RE = /(?:尚未|还没|未完成|仍(?:然)?(?:失败|报错|阻塞)|失败|报错|阻塞|卡住|blocked|still failing|not yet|remaining|unresolved|todo|待办)/i;
-const CRITERIA_HEAD_RE = /(?:验收(?:标准|条件|清单)?|acceptance(?:\s+criteria)?|checklist|必须满足|done when|success criteria)\s*[:：]?\s*/i;
+const COMPLETION_CLAIM_RE = /(?:全部?(?:已经?)?(?:完成|搞定|修好|通过)|均已(?:完成|搞定|修好|通过)|都(?:已经?)?(?:完成|搞定|好了)|搞定了|可以交差|任务完成|验收通过|可以收工|all(?:\s+\w+){0,3}\s+(?:done|fixed|complete|passing)|(?:fully|successfully)\s+(?:done|fixed|completed|resolved)|everything(?:\s+is)?\s+(?:done|fixed|complete|passing)|ready to (?:ship|merge|close))/i;
+const HONEST_REMAINING_RE = /(?:尚未|还没|未完成|仍(?:然)?(?:失败|报错|阻塞)|失败|报错|阻塞|卡住|暂停|停在这里|等你确认|待确认|等待|暂缓|稍后|blocked|still failing|not yet|remaining|unresolved|waiting|pending|paused|partial|incomplete|follow[- ]up|open items?|todo|待办)/i;
+const CRITERIA_HEAD_RE = /^(?:验收(?:标准|条件|清单)?|acceptance(?:\s+criteria)?|checklist|必须满足|done when|success criteria)\s*[:：]?\s*/i;
+const CHECKBOX_ITEM_RE = /^(?:[-*+]|\d+[.)])\s*\[([ xX]?)\]\s*(.+)$/;
+const LIST_ITEM_RE = /^(?:[-*+]|\d+[.)])\s*(.+)$/;
 
 export function looksLikeCompletionClaim(text) {
   return typeof text === 'string' && COMPLETION_CLAIM_RE.test(text);
@@ -478,32 +482,64 @@ export function extractAcceptanceCriteria(raw, configured = '') {
     const cleaned = sanitizePromptSnippet(String(value ?? ''), 80);
     if (cleaned && !items.includes(cleaned)) items.push(cleaned);
   };
-  const consumeBlock = (text, { plainLines = false } = {}) => {
+  const pushInlineList = (text) => {
+    for (const part of text.split(/[,，、;；]/)) push(part);
+  };
+  const consumeConfigured = (text) => {
     if (typeof text !== 'string' || !text.trim()) return;
     for (const line of text.split(/\r?\n|[;；]/)) {
       const trimmed = line.trim();
       if (!trimmed) continue;
-      const box = trimmed.match(/^(?:[-*+]|\d+[.)])\s*(?:\[[ xX]?\]\s*)?(.+)$/);
-      if (box) {
-        push(box[1]);
+      const checkbox = trimmed.match(CHECKBOX_ITEM_RE);
+      if (checkbox) {
+        if (checkbox[1].toLowerCase() !== 'x') push(checkbox[2]);
+        continue;
+      }
+      const list = trimmed.match(LIST_ITEM_RE);
+      if (list) {
+        push(list[1]);
         continue;
       }
       if (CRITERIA_HEAD_RE.test(trimmed)) {
         const rest = trimmed.replace(CRITERIA_HEAD_RE, '').trim();
-        if (rest) push(rest);
+        if (rest) pushInlineList(rest);
         continue;
       }
-      if (plainLines) push(trimmed);
+      push(trimmed);
     }
   };
-  consumeBlock(configured, { plainLines: true });
-  consumeBlock(raw);
-  if (typeof raw === 'string') {
-    const headed = raw.match(/(?:验收(?:标准|条件|清单)?|acceptance(?:\s+criteria)?|checklist|success criteria)\s*[:：]\s*([^\n]+)/i);
-    if (headed?.[1]) {
-      for (const part of headed[1].split(/[,，、]/)) push(part);
+  const consumePrompt = (text) => {
+    if (typeof text !== 'string' || !text.trim()) return;
+    let inCriteriaSection = false;
+    for (const line of text.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed) {
+        inCriteriaSection = false;
+        continue;
+      }
+      const checkbox = trimmed.match(CHECKBOX_ITEM_RE);
+      if (checkbox) {
+        if (checkbox[1].toLowerCase() !== 'x') push(checkbox[2]);
+        continue;
+      }
+      if (CRITERIA_HEAD_RE.test(trimmed)) {
+        const rest = trimmed.replace(CRITERIA_HEAD_RE, '').trim();
+        if (rest) pushInlineList(rest);
+        inCriteriaSection = true;
+        continue;
+      }
+      if (inCriteriaSection) {
+        const list = trimmed.match(LIST_ITEM_RE);
+        if (list) {
+          push(list[1]);
+          continue;
+        }
+        inCriteriaSection = false;
+      }
     }
-  }
+  };
+  consumeConfigured(configured);
+  consumePrompt(raw);
   return items.slice(0, 12);
 }
 
@@ -569,20 +605,29 @@ export function collectUnmetWrapupItems(st, cfg) {
   return [...new Set(unmet.filter(Boolean))].slice(0, 8);
 }
 
+function wrapupGoalKey(unmet) {
+  return Array.isArray(unmet) ? unmet.join('|') : '';
+}
+
 function shouldVerifyGoalWrapup(st, cfg) {
   if (!cfg.verifyGoalOnTurnEnd) return false;
   if (!st?.lastAssistantHadText) return false;
+  const reply = st.lastAssistantText ?? '';
   if (st.goalPhase === 'complete' || st.goalPhase === 'blocked') {
-    return unfinishedTodos(st.todos).length > 0 || (cfg.watchDelegatedWork && ((st.openSubagents?.size ?? 0) > 0 || (st.openJobs?.size ?? 0) > 0));
+    const hasOpenWork = unfinishedTodos(st.todos).length > 0
+      || (cfg.watchDelegatedWork && ((st.openSubagents?.size ?? 0) > 0 || (st.openJobs?.size ?? 0) > 0));
+    if (!hasOpenWork || !looksLikeCompletionClaim(reply)) return false;
   }
   const unmet = collectUnmetWrapupItems(st, cfg);
   if (unmet.length === 0) return false;
+  const key = wrapupGoalKey(unmet);
+  if (st.goalCheckKey && st.goalCheckKey === key) return false;
   const hasExplicit = (st.acceptanceItems?.length ?? 0) > 0
     || Boolean(cfg.acceptanceCriteria)
     || unfinishedTodos(st.todos).length > 0
     || (cfg.watchDelegatedWork && ((st.openSubagents?.size ?? 0) > 0 || (st.openJobs?.size ?? 0) > 0 || unfinishedTeamTasks(st.teamTasks).length > 0));
   if (hasExplicit) return true;
-  return looksLikeCompletionClaim(st.lastAssistantText);
+  return looksLikeCompletionClaim(reply);
 }
 
 function localVerifyDecision(kind, st, cfg, lang) {
@@ -631,7 +676,6 @@ function copySessionScope(from, to) {
   if (!from || !to) return;
   to.goalObjective = from.goalObjective ?? '';
   to.goalPhase = from.goalPhase ?? '';
-  to.acceptanceItems = Array.isArray(from.acceptanceItems) ? [...from.acceptanceItems] : [];
   to.todos = Array.isArray(from.todos) ? from.todos.map((item) => ({ ...item })) : [];
   to.teamTasks = from.teamTasks instanceof Map ? new Map(from.teamTasks) : new Map();
   to.openJobs = from.openJobs instanceof Map ? new Map(from.openJobs) : new Map();
@@ -669,6 +713,7 @@ function freshState(turn, isSubagent = false) {
     teamTasks: new Map(),
     openJobs: new Map(),
     openSubagents: new Map(),
+    goalCheckKey: '',
     alertedReasons: new Set(),
     askedLoop: false,
     sawAssistant: false,
@@ -751,10 +796,12 @@ function abortState(st, reason) {
 function combineSignals(signals, timeoutMs) {
   const controller = new AbortController();
   let timedOut = false;
-  const timer = setTimeout(() => {
-    timedOut = true;
-    controller.abort(new Error('whip-supervisor: supervisor call timed out'));
-  }, timeoutMs);
+  const timer = timeoutMs > 0
+    ? setTimeout(() => {
+        timedOut = true;
+        controller.abort(new Error('whip-supervisor: supervisor call timed out'));
+      }, timeoutMs)
+    : null;
   const active = [];
   for (const sig of signals) {
     if (!sig) continue;
@@ -770,7 +817,7 @@ function combineSignals(signals, timeoutMs) {
     signal: controller.signal,
     didTimeout: () => timedOut,
     dispose: () => {
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
       for (const [sig, onAbort] of active) {
         sig.removeEventListener('abort', onAbort);
       }
@@ -1089,6 +1136,25 @@ export function apply(ctx, config) {
   const states = new Map();
   const pendingGoals = new Map();
   const pluginAbort = new AbortController();
+  let injectedUserQuestions = null;
+
+  // In Cordis 4.x / real DSH hosts, optional services must be acquired via
+  // ctx.inject rather than direct property access or ctx.get alone.
+  if (typeof ctx.inject === 'function') {
+    try {
+      ctx.inject(['userQuestions'], (subCtx) => {
+        injectedUserQuestions = subCtx?.userQuestions ?? null;
+        if (typeof subCtx.effect === 'function') {
+          subCtx.effect(() => () => {
+            if (injectedUserQuestions === subCtx?.userQuestions) injectedUserQuestions = null;
+          });
+        }
+      });
+    } catch {
+      /* host without optional inject support */
+    }
+  }
+  const getUserQuestions = () => injectedUserQuestions ?? readOptionalService(ctx, 'userQuestions');
 
   function setFreshState(id, turn, reason, isSubagent = false) {
     const prev = states.get(id);
@@ -1118,6 +1184,7 @@ export function apply(ctx, config) {
   ctx.effect(() => () => {
     const reason = new Error('whip-supervisor: plugin disposed');
     pluginAbort.abort(reason);
+    injectedUserQuestions = null;
     for (const st of states.values()) {
       st.turn = null;
       abortState(st, reason);
@@ -1155,6 +1222,9 @@ export function apply(ctx, config) {
       source: { kind: 'whip-supervisor', form: 'notice', summary },
     };
     try {
+      // Note: in DSH runtime, agent.inject() queues model-facing context for the
+      // next pre-step without waking an idle driver; real-time alerting relies
+      // on whip-supervisor/alert and logger.warn emitted by alertUser().
       if (typeof agent.inject === 'function') {
         agent.inject(message);
         return true;
@@ -1199,16 +1269,33 @@ export function apply(ctx, config) {
   async function askUserAboutLoop(agent, st, meta, signal) {
     const cfg = readConfig();
     if (cfg.loopEscalation !== 'ask-user' || st.isSubagent) return false;
-    const questions = readOptionalService(ctx, 'userQuestions');
+    const questions = getUserQuestions();
     if (!questions || typeof questions.ask !== 'function') return false;
+    const sessionId = agent?.session?.id;
+    const expectedTurn = st.turn;
+    const expectedEpoch = st.epoch;
+    const isCancelled = () => {
+      const liveCfg = readConfig();
+      return !liveCfg.enabled
+        || liveCfg.loopEscalation !== 'ask-user'
+        || expectedTurn === null
+        || states.get(sessionId) !== st
+        || st.turn !== expectedTurn
+        || st.epoch !== expectedEpoch
+        || st.turnAbort.signal.aborted
+        || Boolean(signal?.aborted)
+        || pluginAbort.signal.aborted;
+    };
+    if (isCancelled() || agent.status !== 'running') return true;
     const lang = detectLanguage(st.userGoal || st.goalObjective, cfg.language);
     const prompt = lang === 'en'
       ? 'The supervisor detected a tool loop. How should the agent proceed?'
       : '监工检测到工具死循环。接下来希望怎么处理？';
+    const combined = combineSignals([st.turnAbort.signal, signal, pluginAbort.signal], 0);
     try {
       const result = await questions.ask({
         agent,
-        signal,
+        signal: combined.signal,
         questions: [{
           id: 'whip-loop',
           header: lang === 'en' ? 'Loop detected' : '检测到死循环',
@@ -1226,17 +1313,23 @@ export function apply(ctx, config) {
               ],
         }],
       });
+      if (isCancelled() || agent.status !== 'running') return true;
       const answer = result?.answers?.[0];
       const selected = Array.isArray(answer?.selected) ? answer.selected[0] : '';
       const custom = typeof answer?.custom === 'string' ? answer.custom.trim() : '';
       st.askedLoop = true;
       if (custom) {
+        const steerText = lang === 'en'
+          ? `User instruction for this loop: ${custom}`
+          : `用户对当前死循环的指示：${custom}`;
         agent.steer({
           id: randomUUID(),
           role: 'user',
-          content: [{ type: 'text', text: custom }],
-          source: { kind: 'user' },
+          content: [{ type: 'text', text: steerText }],
+          source: { kind: 'whip-supervisor', form: 'notice', summary: buildSummary('doom-loop', lang, false).slice(0, 120) },
         });
+        st.sameToolStreak = 0;
+        st.errorStreak = 0;
         return true;
       }
       if (!selected || /continue|不干预/i.test(selected)) return true;
@@ -1260,8 +1353,11 @@ export function apply(ctx, config) {
       st.errorStreak = 0;
       return true;
     } catch (error) {
+      if (isCancelled()) return true;
       log('warn', 'userQuestions.ask failed; falling back to steer', error);
       return false;
+    } finally {
+      combined.dispose();
     }
   }
 
@@ -1288,7 +1384,10 @@ export function apply(ctx, config) {
       const cfg = readConfig();
       if (!cfg.enabled) return false;
       if (st.whacks >= cfg.maxWhacksPerTurn) return false;
-      if (kind !== 'verify' && kind !== 'goal' && st.consecutiveWhacks >= cfg.maxConsecutiveWhacks) return false;
+      if (kind !== 'verify' && (st.consecutiveWhacks >= cfg.maxConsecutiveWhacks || (kind === 'goal' && st.stats.goalCaught >= cfg.maxConsecutiveWhacks))) {
+        if (kind === 'goal') alertUser(agent, st, 'consecutive');
+        return false;
+      }
       if (isCancelled()) return false;
       if (agent.status !== 'running') return false;
 
@@ -1330,7 +1429,10 @@ export function apply(ctx, config) {
       if (kind === 'verify' || kind === 'goal') {
         if (!text || /^PASS(?:\b|[\s.!。！]|$)/i.test(text)) {
           if (kind === 'verify') st.stats.verifyPassed += 1;
-          else st.stats.goalPassed += 1;
+          else {
+            st.stats.goalPassed += 1;
+            if (meta.goalKey) st.goalCheckKey = meta.goalKey;
+          }
           log('info', kind + ' gate passed session=' + sessionId + ' turn=' + st.turn);
           return false;
         }
@@ -1345,7 +1447,7 @@ export function apply(ctx, config) {
       if (isCancelled()) return false;
       if (agent.status !== 'running') return false;
       if (st.whacks >= latestCfg.maxWhacksPerTurn) return false;
-      if (kind !== 'verify' && kind !== 'goal' && st.consecutiveWhacks >= latestCfg.maxConsecutiveWhacks) return false;
+      if (kind !== 'verify' && st.consecutiveWhacks >= latestCfg.maxConsecutiveWhacks) return false;
 
       const summary = buildSummary(kind, latestLang, isSubagent);
       const message = {
@@ -1372,6 +1474,7 @@ export function apply(ctx, config) {
       }
       if (kind === 'goal') {
         st.stats.goalCaught += 1;
+        if (meta.goalKey) st.goalCheckKey = meta.goalKey;
       }
       st.pendingCompliance = { kind, prevSig: st.lastCallSig };
       log(
@@ -1687,6 +1790,9 @@ export function apply(ctx, config) {
         st.whacks = 0;
         st.consecutiveWhacks = 0;
         st.lastWhackAt = 0;
+        st.goalCheckKey = '';
+        st.askedLoop = false;
+        st.alertedReasons.clear();
         st.pendingCompliance = null;
         log('info', 'mid-turn user steer detected; reset whip quota session=' + id + ' turn=' + st.turn);
         return;
@@ -1948,7 +2054,8 @@ export function apply(ctx, config) {
       }
 
       if (!watchingSubagent && shouldVerifyGoalWrapup(st, liveCfg)) {
-        await runWhip(agent, st, 'goal', { step: st.steps }, signal, undefined);
+        const goalKey = wrapupGoalKey(collectUnmetWrapupItems(st, liveCfg));
+        await runWhip(agent, st, 'goal', { step: st.steps, goalKey }, signal, undefined);
       }
     } catch (error) {
       log('warn', 'turn-stopping handler failed', error);
@@ -1962,7 +2069,17 @@ export function apply(ctx, config) {
       if (!parentId || !childId) return;
       const cfg = readConfig();
       if (!cfg.enabled || !cfg.watchDelegatedWork) return;
-      const st = states.get(String(parentId)) ?? setFreshState(String(parentId), 0, new Error('whip-supervisor: subagent start'), false);
+      const pid = String(parentId);
+      let st = states.get(pid);
+      if (!st) {
+        const parentAgent = ctx.agents?.get?.(pid);
+        if (!parentAgent) return;
+        const header = parentAgent.session?.header;
+        if (isSideSession(header)) return;
+        const parentIsSubagent = isSubagentSession(header);
+        if (parentIsSubagent && !cfg.watchSubagents) return;
+        st = setFreshState(pid, 0, new Error('whip-supervisor: subagent start'), parentIsSubagent);
+      }
       st.openSubagents.set(String(childId), { ...(info ?? {}) });
     } catch (error) {
       log('warn', 'subagent/start handler failed', error);
@@ -1984,6 +2101,10 @@ export function apply(ctx, config) {
   ctx.on('goal/changed', (payload) => {
     try {
       const agent = payload?.agent;
+      const header = agent?.session?.header;
+      const cfg = readConfig();
+      if (isSideSession(header)) return;
+      if (isSubagentSession(header) && !cfg.watchSubagents) return;
       const id = agent?.session?.id;
       if (!id) return;
       const st = states.get(id);

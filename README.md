@@ -51,7 +51,7 @@
 | **静默收尾 或 带着未解决报错/未完成目标宣称“已完成”**<br />最后没写总结，或目标、验收清单、待办、子代理还没收齐就草率结案 | **三重收尾把关（`agent/turn-stopping`）**：无正文直接拦截催汇报；末次工具仍报错时走 PASS 验收；开启 `verifyGoalOnTurnEnd` 时再核对用户目标、DSH goal/todo、配置验收项与委派工作，粉饰完工则打回（监工异常 fail-open） |
 | **监工“盲抽”说车轱辘话 / 英文会话突然插中文 / 想零成本启用**<br />只看工具名无法对症下药，连续催促重复原话，或不想为监工再花 token | **现场上下文快照 + 中英双语 + 5 种人设 + 一等公民 0-token 模式**：注入脱敏目标/报错与催促记忆；`localRuleMode: true` 时全程不调用监督 LLM，步级/收尾/死循环/验收全部走本地规则 |
 | **PTC / Code 模式下全显示 `run_code` / 子代理或团队任务被丢下**<br />主会话长回合失灵，后台子代理静默收尾，或父会话在子任务未完成时宣称结束 | **PTC 子工具识别 + 子代理/委派工作盯梢**：监听 PTC/Code 子工具；`watchSubagents` 打断子代理死循环并拦截其静默收尾（只要求回报父 Agent）；`watchDelegatedWork` 在父会话收尾时核对未结束的 `subagent` / `job` / `team/task` |
-| **连续催促无效或死循环熔断后默默放弃**<br />用户不知道监工已经停手 | **用户提醒 + 可选暂停询问**：`alertUserOnGiveUp` 注入可见 notice 并派发 `whip-supervisor/alert`；`loopEscalation: ask-user` 时通过 `ctx.userQuestions.ask()` 暂停并请用户决定打断、暂停或放行 |
+| **连续催促无效或死循环熔断后默默放弃**<br />用户不知道监工已经停手 | **熔断告警 + 可选暂停询问**：`alertUserOnGiveUp` 实时派发 `whip-supervisor/alert` 并记录 `warn` 日志，同时通过 `agent.inject()` 排队一条 best-effort 会话上下文提示（DSH 中在下次 pre-step 生效，不唤醒空闲 driver）；`loopEscalation: ask-user` 时通过 `ctx.userQuestions.ask()` 暂停并请用户决定打断、暂停或放行 |
 
 ---
 
@@ -67,7 +67,7 @@
 - **步数 + 耗时双触发与反水话**：监听 `session/event` 中的 `user/message`、`assistant/message`、`tool/call`、`tool/result`、`tool/ptc-dispatch-start` 与 `tool/code-dispatch-start`。出现实质可见正文后立即清零 `silentStreak` 与 `consecutiveWhacks`（并中止过期的在途步级调用）；伴随工具调用的短口水话（如“让我看看”“好的，我再查一下”“Let me check”）默认不重置计数。连续沉默步数达到 `silentStepsBeforeWhip`（默认 `2`）或慢工具完成后沉默时长达到 `silentMsBeforeWhip`（默认 `60000ms`），通过 `cooldownMs`（默认 `30000ms`）即触发催促。
 - **死循环实时打断**：连续 `doomLoopThreshold`（默认 `3`）次重复相同非空参数的工具调用，或连续 `3` 次 `tool/result` 报错，即使主模型在重试间隙输出了文字也会立即注入纠偏 `notice`；任意一次成功的 `tool/result` 立即清零连续报错计数。
 - **收尾三把关（静默拦截 + 报错验收 + 目标/验收核对）**：监听 `agent/turn-stopping`（不受步级冷却限制）。若末条 assistant 无实质文字，立即拦截催汇报；若末条有文字但本轮末次工具仍为未解决报错且开启 `verifyOnToolError`，由监督模型判断是否已如实说明失败；若开启 `verifyGoalOnTurnEnd`，再核对用户目标、`goal/change`、`todo/write`、配置项 `acceptanceCriteria`、对话清单以及未完成的委派工作（输出 `PASS` 即放行，监督异常时严格 fail-open）。
-- **催促失败提醒与可选死循环暂停**：连续催促达到 `maxConsecutiveWhacks` 或死循环熔断后，默认向用户注入可见 notice，并 `emit('whip-supervisor/alert')`。`loopEscalation: ask-user` 时优先调用 `ctx.userQuestions.ask()` 暂停并询问；服务不可用时回退为原有 steer 打断。
+- **催促失败提醒与可选死循环暂停**：连续催促达到 `maxConsecutiveWhacks` 或死循环熔断后，默认派发 `whip-supervisor/alert` 事件、记录 `warn` 日志，并经 `agent.inject()` 排队一条 best-effort 会话上下文提示（DSH 中不唤醒空闲 driver，仅下次 pre-step 生效）。`loopEscalation: ask-user` 时通过 Cordis `ctx.inject(['userQuestions'])` 优先调用 `ctx.userQuestions.ask()` 暂停并询问；服务不可用时回退为原有 steer 打断。
 - **上下文快照、双语、人设与梯度升级**：`contextAware: true` 时向监督模型提供脱敏后的用户目标、工具目标参数（自动屏蔽 `Bearer` / `sk-` / `ghp_` / `API_KEY=...` 等凭据片段）、错误摘要与上一次催促记忆；按 `language: auto` 自动匹配中/英文输出；开启 `tieredEscalation: true` 时第 1 次连续步级提醒走 0ms / 0-token 本地上下文模板，第 2 次起升级调用监督 LLM。
 - **中途插话重置与依从率统计**：收到真实人类 `user/message`（`source.kind === "user"`）时自动刷新本轮配额与上下文目标；`turn/end` 时对发生过介入的回合记录一行依从率（Compliance Rate）日志。
 
@@ -301,7 +301,7 @@ plugin_manager({ action: "install_bundle", target: "/path/to/dsh-whip-supervisor
 | `verifyOnToolError` | `boolean` | `true` | 末次工具仍为未解决报错时，在 `turn-stopping` 运行 PASS 收尾验收（异常 fail-open） |
 | `verifyGoalOnTurnEnd` | `boolean` | `true` | 收尾时核对用户目标、DSH goal/todo、验收清单与未完成委派工作（异常 fail-open） |
 | `acceptanceCriteria` | `string` | `""` | 可选显式验收标准/清单（支持换行、分号或条目列表） |
-| `alertUserOnGiveUp` | `boolean` | `true` | 连续催促失败或死循环熔断时向用户发出可见提醒，并派发 `whip-supervisor/alert` |
+| `alertUserOnGiveUp` | `boolean` | `true` | 连续催促失败或死循环熔断时派发 `whip-supervisor/alert`、记录 `warn`，并经 `agent.inject()` 排队 best-effort 会话提示 |
 | `loopEscalation` | `"steer" \| "ask-user"` | `"steer"` | 死循环升级策略：默认 steer 打断；`ask-user` 时通过 DSH `userQuestions` 暂停并询问用户 |
 | `localRuleMode` | `boolean` | `false` | 一等公民 0-token 本地规则模式：全程不调用监督 LLM |
 | `watchSubagents` | `boolean` | `false` | 可选子代理督导（打断死循环并拦截静默收尾，只要求回报父 Agent，绝不催其对用户说话） |
@@ -320,7 +320,7 @@ plugin_manager({ action: "install_bundle", target: "/path/to/dsh-whip-supervisor
 - **双层频次与并发限制**：单轮总上限 `maxWhacksPerTurn`（`12`）+ 连续无效熔断 `maxConsecutiveWhacks`（`3`，实质开口即清零）；步级与死循环受 `cooldownMs` 冷却约束；单会话单并发 `inflight`。
 - **防跨轮竞态与完整取消链路**：每轮维护独立 `AbortController`，结合 `timeoutMs`、外部 `signal`（含 `agent/turn-stopping` hook 取消信号）、主模型提前开口、中途用户插话及插件 `dispose`；注入前二次校验会话状态归属、轮次号与 epoch，杜绝跨轮串扰。
 - **提示词防注入与凭据脱敏**：工具名、参数目标、报错摘要与用户目标均剥离换行/控制符/反引号并截断，自动脱敏 `Bearer`、`sk-*`、`ghp_*`、`API_KEY=*` 等常见密钥模式。
-- **精准会话隔离与 Fail-open 验收**：默认跳过 `subagent` 与 `side` 会话；即使开启 `watchSubagents`，`side` 会话仍严格忽略，且子代理绝不触发面向用户的沉默催促；报错收尾验收门禁在监督模型异常时严格 fail-open 放行。
+- **精准会话隔离与 Fail-open 验收**：默认跳过 `subagent` 与 `side` 会话；即使开启 `watchSubagents`，`side` 会话仍严格忽略，且子代理仅启用死循环看门狗、静默收尾回报父 Agent 与 `verifyOnToolError` 检查（绝不催其对用户说话）；报错收尾验收门禁在监督模型异常时严格 fail-open 放行。
 - **会话销毁零泄漏与故障静默降级**：监听 `agent/disposed` 清理状态与待消费目标；遇 `UNSUPPORTED_REASONING_EFFORT` 自动去掉后重试一次；超时或异常静默降级静态文案。
 - **全字段热更新与零运行时依赖**：32 项配置均声明 `.volatile()` 支持 DSH 设置页实时生效，核心仅单文件纯 ESM，零运行时外部依赖。
 
@@ -335,7 +335,7 @@ npm test
 # 或直接执行：node --test test/index.test.mjs
 ```
 
-**64 项单元测试**全面覆盖：
+**70 项单元测试**全面覆盖：
 - 模块导出契约、`buildConfigSchema`（含 `z.union` / `z.const` 枚举与全字段 `.volatile()`）
 - 步级沉默触发、长回合开口清零、连续无效熔断、`maxWhacksPerTurn` 硬上限、`cooldownMs` 冷却边界
 - `agent/turn-stopping` 静默收尾拦截、取消信号竞态、`turn/end` / 切轮 / 提前开口 / `agent/disposed` 清理
@@ -357,7 +357,7 @@ dsh-whip-supervisor/
 ├── index.js              # Host-only 插件核心实现（纯 ESM，零运行时依赖）
 ├── cordis.patch.yml      # Bundle 默认配置补丁
 ├── locale/               # DSH 插件商店中英文元信息（zh.json / en.json）
-├── test/index.test.mjs   # 64 项 Node 原生单元测试
+├── test/index.test.mjs   # 70 项 Node 原生单元测试
 ├── scripts/              # DSH 版本兼容与插件市场状态巡检脚本
 ├── docs/                 # GitHub Pages 项目展示主页与交互式配置器
 ├── assets/               # 图标与 README 双主题预览图
