@@ -10,7 +10,7 @@
   <meta property="og:description" content="主模型沉默调工具、原地死循环、带报错草率收尾？让独立监工模型结合上下文现场纠偏。" />
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://caseclose.github.io/dsh-whip-supervisor/" />
-  <link rel="stylesheet" href="./style.css?v=20261225a" />
+  <link rel="stylesheet" href="./style.css?v=20261228a" />
   <script>
     (function () {
       var saved = localStorage.getItem('dsh-whip-theme');
@@ -52,11 +52,11 @@
           <img src="./icon.svg" alt="dsh-whip-supervisor icon" />
         </div>
         <div>
-          <span class="hero-eyebrow"><span class="dot"></span><span data-i18n="eyebrow">Host-only DeepSeek Harness 插件 · v0.3.1 · 1.6k+ 下载</span></span>
+          <span class="hero-eyebrow"><span class="dot"></span><span data-i18n="eyebrow">Host-only DeepSeek Harness 插件 · v0.4.0 · 1.6k+ 下载</span></span>
         </div>
         <h1 data-i18n-html="heroTitle">沉默调工具、死循环、假完工？<br /><span class="accent">让独立监工模型现场纠偏</span></h1>
         <p class="hero-sub" data-i18n-html="heroSub">
-          零依赖 Host-only 运行时行为监工：结合上下文现场快照（脱敏用户目标、工具路径/报错与历史催促记忆）与中英双语自动匹配，在主模型沉默/敷衍水话、陷入重复报错死循环或带着未解决报错草率收尾时，通过 <code>agent.steer()</code> 注入精准 <code>notice</code>——5 种人设预设、0-token 一级梯度提醒、全字段 <code>.volatile()</code> 设置页热改。
+          零依赖 Host-only 运行时行为监工：结合上下文现场快照与中英双语自动匹配，在主模型沉默、死循环、报错或目标验收草率收尾时注入精准 <code>notice</code>。支持催促失败用户提醒、可选死循环暂停询问、子代理/委派工作盯梢，以及一等公民 <code>localRuleMode</code> 0-token 本地规则模式。
         </p>
         <div class="hero-cta">
           <a class="btn btn-primary" href="#install" data-i18n="ctaInstall">立即安装插件</a>
@@ -66,16 +66,16 @@
             <span class="star-count" data-star-count hidden></span>
           </a>
           <a class="btn btn-secondary" href="#builder" data-i18n="ctaBuilder">可视化生成配置</a>
-          <a class="btn btn-secondary" href="https://www.npmjs.com/package/dsh-whip-supervisor" target="_blank" rel="noreferrer">npm · v0.3.1 ↗</a>
+          <a class="btn btn-secondary" href="https://www.npmjs.com/package/dsh-whip-supervisor" target="_blank" rel="noreferrer">npm · v0.4.0 ↗</a>
         </div>
         <div class="meta-pills">
           <span class="meta-pill" data-i18n="pillDownloads">1.6k+ 下载</span>
           <span class="meta-pill">DSH 0.3 &amp; 0.4</span>
           <span class="meta-pill">Node &gt;=20</span>
           <span class="meta-pill">0 runtime deps</span>
-          <span class="meta-pill">46/46 unit tests</span>
+          <span class="meta-pill">64/64 unit tests</span>
           <span class="meta-pill">Bilingual Auto zh/en</span>
-          <span class="meta-pill">5 Personas + Watchdog</span>
+          <span class="meta-pill">0-token localRuleMode</span>
         </div>
       </div>
     </section>
@@ -180,13 +180,14 @@
 
         <div class="install-card">
           <div class="install-tabs">
-            <button class="install-tab active" data-install="npm" type="button">npm (Recommended)</button>
+            <button class="install-tab active" data-install="cli" type="button">CLI</button>
+            <button class="install-tab" data-install="npm" type="button">npm</button>
             <button class="install-tab" data-install="github" type="button">GitHub</button>
             <button class="install-tab" data-install="local" type="button" data-i18n="tabLocal">本地路径</button>
           </div>
           <div class="install-body">
             <div class="code-line">
-              <pre id="installCmd">plugin_manager({ action: "install_bundle", target: "dsh-whip-supervisor", enabled: true })</pre>
+              <pre id="installCmd">dsh plugin --profile web add dsh-whip-supervisor</pre>
               <button class="copy-btn" id="copyInstall" type="button" data-i18n="btnCopy">复制</button>
             </div>
             <div class="install-note">
@@ -210,6 +211,7 @@
           <div class="builder-panel">
             <div class="preset-bar">
               <button class="preset-btn active" data-preset="default" type="button" data-i18n="presetDefault">标准默认</button>
+              <button class="preset-btn" data-preset="localRules" type="button" data-i18n="presetLocalRules">纯本地 0-token</button>
               <button class="preset-btn" data-preset="pmTiered" type="button" data-i18n="presetPmTiered">PM 省钱梯度</button>
               <button class="preset-btn" data-preset="gentle" type="button" data-i18n="presetGentle">温和提醒</button>
               <button class="preset-btn" data-preset="turnOnly" type="button" data-i18n="presetTurnOnly">仅收尾与死循环</button>
@@ -311,8 +313,38 @@
               </div>
               <div class="field">
                 <label class="toggle-row">
-                  <span data-i18n="lblSubagent">子代理死循环看门狗</span>
+                  <span data-i18n="lblLocalRules">纯本地规则 0-token 模式</span>
+                  <input id="cfgLocalRules" type="checkbox" />
+                </label>
+              </div>
+              <div class="field">
+                <label class="toggle-row">
+                  <span data-i18n="lblGoal">目标/验收收尾核对</span>
+                  <input id="cfgGoal" type="checkbox" checked />
+                </label>
+              </div>
+              <div class="field">
+                <label class="toggle-row">
+                  <span data-i18n="lblAlert">催促失败时提醒用户</span>
+                  <input id="cfgAlert" type="checkbox" checked />
+                </label>
+              </div>
+              <div class="field">
+                <label class="toggle-row">
+                  <span data-i18n="lblAskUser">死循环时暂停询问用户</span>
+                  <input id="cfgAskUser" type="checkbox" />
+                </label>
+              </div>
+              <div class="field">
+                <label class="toggle-row">
+                  <span data-i18n="lblSubagent">子代理督导</span>
                   <input id="cfgSubagent" type="checkbox" />
+                </label>
+              </div>
+              <div class="field">
+                <label class="toggle-row">
+                  <span data-i18n="lblDelegated">委派工作收尾核对</span>
+                  <input id="cfgDelegated" type="checkbox" checked />
                 </label>
               </div>
             </div>
@@ -335,7 +367,7 @@
         <div class="section-head">
           <div class="section-kicker" data-i18n="safetyKicker">Safety Valves</div>
           <h2 data-i18n="safetyTitle">六道安全阀，绝不抽疯、绝不串轮、绝不漏密钥</h2>
-          <p data-i18n="safetySub">单文件纯 ESM，零运行时依赖，配套 46 项 Node 原生单元测试与 GitHub Actions 持续验证。</p>
+            <p data-i18n="safetySub">单文件纯 ESM，零运行时依赖，配套 64 项 Node 原生单元测试与 GitHub Actions 持续验证。</p>
         </div>
 
         <div class="safety-grid">
@@ -367,7 +399,7 @@
           <article class="safety-card">
             <div class="safety-icon">0</div>
             <h3 data-i18n="sf6T">全字段热改与零依赖</h3>
-            <p data-i18n-html="sf6D">26 项配置全部支持 <code>.volatile()</code> 设置页实时热改与下拉枚举；整个核心仅一个纯 ESM 文件，零运行时依赖。</p>
+            <p data-i18n-html="sf6D">32 项配置全部支持 <code>.volatile()</code> 设置页实时热改与下拉枚举；整个核心仅一个纯 ESM 文件，零运行时依赖。</p>
           </article>
         </div>
       </div>
@@ -402,6 +434,6 @@
     </div>
   </footer>
 
-  <script src="./app.js?v=20261225a"></script>
+  <script src="./app.js?v=20261228a"></script>
 </body>
 </html>

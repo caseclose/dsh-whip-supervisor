@@ -1,7 +1,7 @@
 {
   "name": "dsh-whip-supervisor",
-  "version": "0.3.1",
-  "description": "A DeepSeek Harness host-only runtime supervisor: context-aware bilingual nudges for silent tool loops, anti-filler detection, doom-loop interruption, and turn-end error verification via a separate supervisor model.",
+  "version": "0.4.0",
+  "description": "A DeepSeek Harness host-only runtime supervisor: context-aware bilingual nudges for silent tool loops, anti-filler detection, doom-loop interruption, goal/acceptance wrap-up checks, user alerts, and optional 0-token local-rule mode.",
   "icon": "./icon.svg",
   "license": "MIT",
   "author": "caseclose",
@@ -14,7 +14,9 @@
     "nudge",
     "doom-loop",
     "guardrail",
-    "verification"
+    "verification",
+    "acceptance-criteria",
+    "local-rules"
   ],
   "repository": {
     "type": "git",
