@@ -198,6 +198,37 @@ code {
   letter-spacing: 0.01em;
   margin-bottom: 16px;
 }
+.hero-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+.hero-badges .hero-eyebrow { margin-bottom: 0; }
+.hero-download-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+  text-decoration: none;
+  transition: border-color 0.15s, color 0.15s, background 0.15s;
+}
+.hero-download-badge svg { color: var(--brand); flex-shrink: 0; }
+.hero-download-badge:hover {
+  border-color: var(--brand-border);
+  color: var(--brand);
+  background: var(--brand-soft);
+  text-decoration: none;
+}
 .hero-eyebrow .dot {
   width: 6px;
   height: 6px;
