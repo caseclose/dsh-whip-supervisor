@@ -9,7 +9,7 @@
   </p>
   <p>
     <a href="https://www.npmjs.com/package/dsh-whip-supervisor"><img src="https://img.shields.io/npm/v/dsh-whip-supervisor?style=flat-square&amp;logo=npm&amp;logoColor=white&amp;label=npm&amp;labelColor=18181B&amp;color=3A50F2" alt="npm version" /></a>
-    <a href="https://www.npmjs.com/package/dsh-whip-supervisor"><img src="https://img.shields.io/badge/downloads-1.8k%2B-5C78FF?style=flat-square&amp;labelColor=18181B" alt="1.8k+ downloads" /></a>
+    <a href="https://www.npmjs.com/package/dsh-whip-supervisor"><img src="https://img.shields.io/badge/downloads-2.2k%2B-5C78FF?style=flat-square&amp;labelColor=18181B" alt="2.2k+ downloads" /></a>
     <a href="https://github.com/caseclose/dsh-whip-supervisor/actions/workflows/test.yml"><img src="https://img.shields.io/github/actions/workflow/status/caseclose/dsh-whip-supervisor/test.yml?style=flat-square&amp;logo=githubactions&amp;logoColor=white&amp;label=tests&amp;labelColor=18181B" alt="CI tests" /></a>
     <img src="https://img.shields.io/badge/DSH-0.3%20%7C%200.4-3A50F2?style=flat-square&amp;labelColor=18181B" alt="DSH 0.3 | 0.4" />
     <img src="https://img.shields.io/badge/Node-%3E%3D20-16A34A?style=flat-square&amp;logo=node.js&amp;logoColor=white&amp;labelColor=18181B" alt="Node >=20" />
